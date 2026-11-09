@@ -1,0 +1,24 @@
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from cagent.filings import cninfo, hkex
+from cagent.filings.storage import query_filings
+
+
+def fetch_filings(
+    root: str | Path,
+    stock_code: str,
+    kind: str = "annual",
+    date_from: datetime | None = None,
+    date_to: datetime | None = None,
+    market: str = "cn",
+) -> list[dict[str, Any]]:
+    if market == "cn":
+        return cninfo.fetch_filings(root, stock_code, kind, date_from, date_to, market)
+    if market == "hk":
+        return hkex.fetch_filings(root, stock_code, kind, date_from, date_to, market)
+    raise ValueError(f"未知市场: {market}，应为 cn 或 hk")
+
+
+__all__ = ["fetch_filings", "query_filings"]

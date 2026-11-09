@@ -12,7 +12,8 @@ wheels/
 uv.lock
 
 # 脚本输出
+log/
 # 临时输出
-output/
-# 数据目录（lakehouse 默认根）
-.cagent/
+tmp/
+# 数据目录
+.data/

@@ -1,0 +1,34 @@
+import argparse
+from datetime import datetime
+from pathlib import Path
+
+from cagent.filings import fetch_filings
+
+
+def _date(value: str) -> datetime:
+    try:
+        return datetime.strptime(value, "%Y-%m-%d")
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("日期格式应为 YYYY-MM-DD") from exc
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="从 cninfo 获取公告列表并合并保存 index.jsonl",
+        epilog="示例：uv run python -m cagent.filings --market hk --stock 01211 --kind annual",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("--stock", required=True, help="股票代码，例如比亚迪 A 股 002594、港股 01211")
+    parser.add_argument("--market", choices=["cn", "hk"], default="cn", help="市场，默认 cn")
+    parser.add_argument("--kind", choices=["annual", "quarterly"], default="annual", help="公告类型，默认 annual")
+    parser.add_argument("--from", dest="date_from", type=_date, help="开始日期，默认过去 5 年")
+    parser.add_argument("--to", dest="date_to", type=_date, help="结束日期，默认今天")
+    parser.add_argument("--output", type=Path, default=Path(".data"), help="数据根目录，默认 .data")
+    args = parser.parse_args()
+    filings = fetch_filings(args.output, args.stock, args.kind, args.date_from, args.date_to, market=args.market)
+    index_path = args.output / args.market / args.stock / "index.jsonl"
+    print(f"本次获取 {len(filings)} 条，已自动合并到 {index_path}")
+
+
+if __name__ == "__main__":
+    main()
