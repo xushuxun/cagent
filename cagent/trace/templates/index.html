@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}JSONL 日志{% endblock %}
+{% block body %}
+<h1>JSONL 日志</h1>
+{% if files %}
+<table>
+  <thead>
+    <tr><th>文件</th><th>大小</th></tr>
+  </thead>
+  <tbody>
+    {% for file in files %}
+    <tr>
+      <td><a href="{{ url_for('view_log', name=file.name) }}">{{ file.name }}</a></td>
+      <td>{{ file.size }} B</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="empty">没有 jsonl 文件。</p>
+{% endif %}
+{% endblock %}
