@@ -13,6 +13,14 @@ HKEX_API_URL = "https://www1.hkexnews.hk/search/titleSearchServlet.do"
 HKEX_BASE_URL = "https://www1.hkexnews.hk"
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 CATEGORIES = {"annual": "40100", "quarterly": "40300"}
+SEARCH_KEYS = {
+    **dict.fromkeys(CATEGORIES, ""),
+    "prospectus": "招股",
+    "dividend": "派息",
+    "rights_issue": "供股",
+    "share_placement": "配售",
+    "convertible_bond": "可換股",
+}
 
 
 def _clean(value: Any) -> str:
@@ -54,11 +62,11 @@ def _params(stock_id: str, kind: str, date_from: datetime, date_to: datetime, ro
         "documentType": "-1",
         "fromDate": date_from.strftime("%Y%m%d"),
         "toDate": date_to.strftime("%Y%m%d"),
-        "title": "",
+        "title": SEARCH_KEYS[kind],
         "searchType": "1",
-        "t1code": "40000",
+        "t1code": "40000" if kind in CATEGORIES else "-2",
         "t2Gcode": "-2",
-        "t2code": CATEGORIES[kind],
+        "t2code": CATEGORIES.get(kind, "-2"),
         "rowRange": str(row_range),
         "lang": "ZH",
     }
@@ -95,14 +103,26 @@ def _announcement(raw: dict[str, Any], kind: str, params: dict[str, str]) -> dic
     }
 
 
-def _is_report(filing: dict[str, Any]) -> bool:
+def _matches_kind(filing: dict[str, Any], kind: str) -> bool:
     title = filing["title"]
-    lower_title = title.lower()
-    if filing["adjunctType"].upper() != "PDF" or any(word in title for word in ("摘要", "英文", "印刷版")) or "english" in lower_title:
+    if filing["adjunctType"].upper() != "PDF":
         return False
-    if filing["kind"] == "annual":
-        return any(word in title for word in ("年報", "年报", "年度報告", "年度报告")) or "annual report" in lower_title
-    return any(word in title for word in ("季度報告", "季度报告")) or "quarterly report" in lower_title
+    if kind == "annual":
+        is_annual = any(word in title for word in ("年報", "年报", "年度報告", "年度报告"))
+        return is_annual and not any(word in title for word in ("摘要", "英文", "印刷版", "可持續發展", "可持续发展"))
+    if kind == "quarterly":
+        return any(word in title for word in ("季度報告", "季度报告")) and not any(word in title for word in ("摘要", "英文"))
+    if kind == "prospectus":
+        return "招股章程" in title or "招股書" in title or "招股书" in title
+    if kind == "dividend":
+        return "派息" in title or "股息" in title or "分派" in title
+    if kind == "rights_issue":
+        return "供股" in title
+    if kind == "share_placement":
+        return "配售" in title
+    if kind == "convertible_bond":
+        return "可換股" in title or "可转换" in title or "可轉換" in title
+    return False
 
 
 def fetch_filings(
@@ -113,8 +133,8 @@ def fetch_filings(
     date_to: datetime | None = None,
     market: str = "hk",
 ) -> list[dict[str, Any]]:
-    if kind not in CATEGORIES:
-        raise ValueError(f"未知公告类型: {kind}，应为 annual 或 quarterly")
+    if kind not in SEARCH_KEYS:
+        raise ValueError(f"未知公告类型: {kind}")
     today = datetime.now()
     if date_from is None:
         try:
@@ -140,7 +160,8 @@ def fetch_filings(
         fetched = len(rows)
         if not data.get("hasNextRow"):
             break
-    filings = [filing for filing in filings if _is_report(filing)]
-    merge_save(Path(root) / market / stock_code / "index.jsonl", filings, _is_report)
+    filings = [filing for filing in filings if _matches_kind(filing, kind)]
+    keep = lambda filing: filing.get("kind") != kind or _matches_kind(filing, kind)
+    merge_save(Path(root) / market / stock_code / "index.jsonl", filings, keep)
     sort(filings)
     return filings

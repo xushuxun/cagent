@@ -57,8 +57,9 @@ def query_filings(
     params: dict[str, Any] | None = None,
     market: str = "cn",
 ) -> list[dict[str, Any]]:
-    if kind is not None and kind not in {"annual", "quarterly"}:
-        raise ValueError(f"未知公告类型: {kind}，应为 annual 或 quarterly")
+    kinds = {"annual", "quarterly", "prospectus", "dividend", "rights_issue", "share_placement", "convertible_bond"}
+    if kind is not None and kind not in kinds:
+        raise ValueError(f"未知公告类型: {kind}")
     conditions = {name: str(value) for name, value in (params or {}).items()}
     result = []
     for filing in read_index(Path(root) / market / stock_code / "index.jsonl"):

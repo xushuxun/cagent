@@ -18,6 +18,14 @@ CATEGORIES = {
     "annual": "category_ndbg_szsh",
     "quarterly": "category_yjdbg_szsh;category_bndbg_szsh;category_sjdbg_szsh",
 }
+SEARCH_KEYS = {
+    **dict.fromkeys(CATEGORIES, ""),
+    "prospectus": "招股说明书",
+    "dividend": "权益分派",
+    "rights_issue": "配股",
+    "share_placement": "发行股票",
+    "convertible_bond": "可转换公司债券",
+}
 DEFAULT_HEADERS = {
     "Accept": "*/*",
     "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
@@ -50,9 +58,9 @@ def _params(stock_code: str, kind: str, date_from: datetime, date_to: datetime) 
         "tabName": "fulltext",
         "plate": "",
         "stock": _stock_param(stock_code),
-        "searchkey": "",
+        "searchkey": SEARCH_KEYS[kind],
         "secid": "",
-        "category": CATEGORIES[kind],
+        "category": CATEGORIES.get(kind, ""),
         "trade": "",
         "seDate": f"{date_from:%Y-%m-%d}~{date_to:%Y-%m-%d}",
         "sortName": "",
@@ -93,13 +101,25 @@ def _announcement(raw: dict[str, Any], kind: str, params: dict[str, str]) -> dic
     }
 
 
-def _is_report(filing: dict[str, Any]) -> bool:
+def _matches_kind(filing: dict[str, Any], kind: str) -> bool:
     title = filing["title"]
-    if filing["adjunctType"].upper() != "PDF" or any(word in title for word in ("摘要", "英文")):
+    if filing["adjunctType"].upper() != "PDF":
         return False
-    if filing["kind"] == "annual":
-        return "年度报告" in title
-    return "季度报告" in title
+    if kind == "annual":
+        return "年度报告" in title and not any(word in title for word in ("摘要", "英文", "印刷版", "可持续发展"))
+    if kind == "quarterly":
+        return "季度报告" in title and not any(word in title for word in ("摘要", "英文"))
+    if kind == "prospectus":
+        return "招股说明书" in title
+    if kind == "dividend":
+        return "权益分派" in title or "利润分配" in title
+    if kind == "rights_issue":
+        return "配股" in title
+    if kind == "share_placement":
+        return "向特定对象发行" in title or "增发" in title
+    if kind == "convertible_bond":
+        return "可转换公司债券" in title or "可转债" in title
+    return False
 
 
 def fetch_filings(
@@ -110,8 +130,8 @@ def fetch_filings(
     date_to: datetime | None = None,
     market: str = "cn",
 ) -> list[dict[str, Any]]:
-    if kind not in CATEGORIES:
-        raise ValueError(f"未知公告类型: {kind}，应为 annual 或 quarterly")
+    if kind not in SEARCH_KEYS:
+        raise ValueError(f"未知公告类型: {kind}")
     today = datetime.now()
     if date_from is None:
         try:
@@ -130,7 +150,8 @@ def fetch_filings(
         page_num += 1
         if page_num <= total_pages:
             time.sleep(REQUEST_INTERVAL)
-    filings = [filing for filing in filings if _is_report(filing)]
-    merge_save(Path(root) / market / stock_code / "index.jsonl", filings, _is_report)
+    filings = [filing for filing in filings if _matches_kind(filing, kind)]
+    keep = lambda filing: filing.get("kind") != kind or _matches_kind(filing, kind)
+    merge_save(Path(root) / market / stock_code / "index.jsonl", filings, keep)
     sort(filings)
     return filings

@@ -20,7 +20,12 @@ def main() -> None:
     )
     parser.add_argument("--stock", required=True, help="股票代码，例如比亚迪 A 股 002594、港股 01211")
     parser.add_argument("--market", choices=["cn", "hk"], default="cn", help="市场，默认 cn")
-    parser.add_argument("--kind", choices=["annual", "quarterly"], default="annual", help="公告类型，默认 annual")
+    parser.add_argument(
+        "--kind",
+        choices=["annual", "quarterly", "prospectus", "dividend", "rights_issue", "share_placement", "convertible_bond"],
+        default="annual",
+        help="公告类型，默认 annual",
+    )
     parser.add_argument("--from", dest="date_from", type=_date, help="开始日期，默认过去 5 年")
     parser.add_argument("--to", dest="date_to", type=_date, help="结束日期，默认今天")
     parser.add_argument("--output", type=Path, default=Path(".data"), help="数据根目录，默认 .data")
