@@ -2,7 +2,7 @@ import argparse
 from datetime import datetime
 from pathlib import Path
 
-from cagent.filings import fetch_filings
+from cagent.filings import download_filings, fetch_filings
 
 
 def _date(value: str) -> datetime:
@@ -24,10 +24,14 @@ def main() -> None:
     parser.add_argument("--from", dest="date_from", type=_date, help="开始日期，默认过去 5 年")
     parser.add_argument("--to", dest="date_to", type=_date, help="结束日期，默认今天")
     parser.add_argument("--output", type=Path, default=Path(".data"), help="数据根目录，默认 .data")
+    parser.add_argument("--download", action="store_true", help="下载缺失的公告 PDF，并更新 localFile")
     args = parser.parse_args()
     filings = fetch_filings(args.output, args.stock, args.kind, args.date_from, args.date_to, market=args.market)
     index_path = args.output / args.market / args.stock / "index.jsonl"
     print(f"本次获取 {len(filings)} 条，已自动合并到 {index_path}")
+    if args.download:
+        downloaded = download_filings(args.output, args.stock, args.kind, args.market)
+        print(f"本次下载 {len(downloaded)} 份 PDF，已有文件自动跳过")
 
 
 if __name__ == "__main__":

@@ -3,6 +3,7 @@ from pathlib import Path
 from typing import Any
 
 from cagent.filings import cninfo, hkex
+from cagent.filings.download import download_filings
 from cagent.filings.storage import query_filings
 
 
@@ -21,4 +22,4 @@ def fetch_filings(
     raise ValueError(f"未知市场: {market}，应为 cn 或 hk")
 
 
-__all__ = ["fetch_filings", "query_filings"]
+__all__ = ["download_filings", "fetch_filings", "query_filings"]

@@ -20,20 +20,8 @@ def read_index(path: Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
-def merge_save(index_path: Path, filings: list[dict[str, Any]], keep: Callable[[dict[str, Any]], bool]) -> None:
+def write_index(index_path: Path, announcements: list[dict[str, Any]]) -> None:
     index_path.parent.mkdir(parents=True, exist_ok=True)
-    merged = {key(item): item for item in read_index(index_path) if key(item) and keep(item)}
-    for filing in filings:
-        filing_key = key(filing)
-        if not filing_key or not keep(filing):
-            continue
-        if filing_key in merged:
-            local_file = merged[filing_key].get("localFile")
-            merged[filing_key].update(filing)
-            merged[filing_key]["localFile"] = local_file
-        else:
-            merged[filing_key] = filing
-    announcements = list(merged.values())
     sort(announcements)
     with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=index_path.parent, delete=False) as file:
         temporary = Path(file.name)
@@ -45,6 +33,21 @@ def merge_save(index_path: Path, filings: list[dict[str, Any]], keep: Callable[[
             temporary.replace(index_path)
         finally:
             temporary.unlink(missing_ok=True)
+
+
+def merge_save(index_path: Path, filings: list[dict[str, Any]], keep: Callable[[dict[str, Any]], bool]) -> None:
+    merged = {key(item): item for item in read_index(index_path) if key(item) and keep(item)}
+    for filing in filings:
+        filing_key = key(filing)
+        if not filing_key or not keep(filing):
+            continue
+        if filing_key in merged:
+            local_file = merged[filing_key].get("localFile")
+            merged[filing_key].update(filing)
+            merged[filing_key]["localFile"] = local_file
+        else:
+            merged[filing_key] = filing
+    write_index(index_path, list(merged.values()))
 
 
 def query_filings(
