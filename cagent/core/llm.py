@@ -6,8 +6,8 @@ from typing import Any, Self
 
 import httpx2
 
-LOCAL_MODEL = "qwen3.8-flash-next-iq2_xs"
-LOCAL_API_BASE = "http://localhost:8080/v1"
+LOCAL_MODEL = "Qwen3.6-35B-A3B-UD-Q4_K_M"
+LOCAL_API_BASE = "http://localhost:9931/v1"
 
 
 class Agent:
@@ -34,6 +34,10 @@ class Agent:
         content = str(data["choices"][0]["message"].get("content") or "")
         self._write(prompt, content)
         return data
+
+    def chat_json(self, prompt: str, max_tokens: int = 1024) -> dict[str, Any]:
+        result = self.chat(messages=[{"role": "user", "content": prompt}], max_tokens=max_tokens, response_format={"type": "json_object"})
+        return json.loads(result["choices"][0]["message"]["content"] or "{}")
 
     def _write(self, prompt: str, response: str) -> None:
         record = {

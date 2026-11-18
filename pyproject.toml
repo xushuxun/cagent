@@ -10,7 +10,8 @@ dependencies = [
     "jinja2>=3.1.6",
     "mistune>=3.3.4",
     "pandas>=3.1.1",
-    "rapid-doc[cpu]>=0.9.12",
+    "pillow>=13.0.0",
+    "pypdfium2>=5.15.2",
     "requests>=2.34.2",
 ]
 
