@@ -7,7 +7,7 @@ from typing import Any
 
 import requests
 
-from cagent.filings.storage import merge_save, sort
+from cagent.filings.storage import Filing, Kind, merge_save, sort
 
 CNINFO_SEARCH_URL = "https://www.cninfo.com.cn/new/hisAnnouncement/query"
 CNINFO_STOCK_URL = "https://www.cninfo.com.cn/new/data/szse_stock.json"
@@ -52,7 +52,7 @@ def _stock_param(stock_code: str) -> str:
     return f"{stock_code},{stock['orgId']}" if stock.get("orgId") else stock_code
 
 
-def _params(stock_code: str, kind: str, date_from: datetime, date_to: datetime) -> dict[str, str]:
+def _params(stock_code: str, kind: Kind, date_from: datetime, date_to: datetime) -> dict[str, str]:
     return {
         "column": "szse",
         "tabName": "fulltext",
@@ -80,7 +80,7 @@ def _fetch_page(params: dict[str, str], page_num: int) -> dict[str, Any]:
     return response.json()
 
 
-def _announcement(raw: dict[str, Any], kind: str, params: dict[str, str]) -> dict[str, Any]:
+def _announcement(raw: dict[str, Any], kind: Kind, params: dict[str, str]) -> Filing:
     timestamp = raw.get("announcementTime", 0)
     adjunct_url = raw.get("adjunctUrl", "")
     announcement_id = raw.get("announcementId")
@@ -101,7 +101,7 @@ def _announcement(raw: dict[str, Any], kind: str, params: dict[str, str]) -> dic
     }
 
 
-def _matches_kind(filing: dict[str, Any], kind: str) -> bool:
+def _matches_kind(filing: Filing, kind: Kind) -> bool:
     title = filing["title"]
     if filing["adjunctType"].upper() != "PDF":
         return False
@@ -125,11 +125,11 @@ def _matches_kind(filing: dict[str, Any], kind: str) -> bool:
 def fetch_filings(
     root: str | Path,
     stock_code: str,
-    kind: str = "annual",
+    kind: Kind = "annual",
     date_from: datetime | None = None,
     date_to: datetime | None = None,
     market: str = "cn",
-) -> list[dict[str, Any]]:
+) -> list[Filing]:
     if kind not in SEARCH_KEYS:
         raise ValueError(f"未知公告类型: {kind}")
     today = datetime.now()
@@ -140,7 +140,7 @@ def fetch_filings(
             date_from = today.replace(year=today.year - 5, day=28)
     date_to = date_to or today
     params = _params(stock_code, kind, date_from, date_to)
-    filings: list[dict[str, Any]] = []
+    filings: list[Filing] = []
     page_num = 1
     total_pages = 1
     while page_num <= total_pages:

@@ -1,12 +1,14 @@
 import json
 import threading
+from dataclasses import fields, is_dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Self
+from typing import Annotated, Any, Self, get_args, get_origin, get_type_hints
 
 import httpx2
+from pydantic import TypeAdapter
 
-LOCAL_MODEL = "Qwen3.6-35B-A3B-UD-Q4_K_M"
+LOCAL_MODEL = "Qwen3.6-35B-A3B"
 LOCAL_API_BASE = "http://localhost:9931/v1"
 
 
@@ -29,17 +31,37 @@ class Agent:
             response.raise_for_status()
             data: dict[str, Any] = response.json()
         except Exception as error:
-            self._write(prompt, repr(error))
+            self._write_trace(prompt, repr(error))
             raise
-        content = str(data["choices"][0]["message"].get("content") or "")
-        self._write(prompt, content)
+        message = data["choices"][0]["message"]
+        content = json.dumps(message, ensure_ascii=False) if message.get("tool_calls") else str(message.get("content") or "")
+        self._write_trace(prompt, content)
         return data
 
-    def chat_json(self, prompt: str, max_tokens: int = 1024) -> dict[str, Any]:
-        result = self.chat(messages=[{"role": "user", "content": prompt}], max_tokens=max_tokens, response_format={"type": "json_object"})
-        return json.loads(result["choices"][0]["message"]["content"] or "{}")
+    def chat_parsed[T](self, prompt: str, response_format: type[T], max_tokens: int = 8192) -> T:
+        adapter = TypeAdapter(response_format)
+        wrapped = not is_dataclass(response_format)
+        schema: dict[str, Any] = adapter.json_schema()
+        if wrapped:
+            schema = {"type": "object", "properties": {"value": schema}, "required": ["value"], "additionalProperties": False}
 
-    def _write(self, prompt: str, response: str) -> None:
+        messages = [{"role": "user", "content": prompt}]
+
+        descriptions = _field_descriptions(response_format)
+        for name, description in descriptions.items():
+            schema["properties"][name]["description"] = description
+        if descriptions:
+            messages = [*messages, {"role": "user", "content": "字段说明：\n" + "\n".join(f"{name}: {text}" for name, text in descriptions.items())}]
+
+        result = self.chat(
+            messages=messages,
+            max_tokens=max_tokens,
+            response_format={"type": "json_schema", "json_schema": {"name": response_format.__name__, "strict": True, "schema": schema}},
+        )
+        content = json.loads(result["choices"][0]["message"]["content"] or "{}")
+        return adapter.validate_python(content["value"] if wrapped else content)
+
+    def _write_trace(self, prompt: str, response: str) -> None:
         record = {
             "prompt": self._short(prompt),
             "response": self._short(response),
@@ -66,6 +88,19 @@ class Agent:
 
     def __exit__(self, *args: object) -> None:
         self.close()
+
+
+def _field_descriptions(output_type: type) -> dict[str, str]:
+    if not is_dataclass(output_type):
+        return {}
+    descriptions = {}
+    hints = get_type_hints(output_type, include_extras=True)
+    for field in fields(output_type):
+        field_type = hints[field.name]
+        if get_origin(field_type) is Annotated:
+            _, *metadata = get_args(field_type)
+            descriptions[field.name] = "；".join(str(item) for item in metadata)
+    return descriptions
 
 
 if __name__ == "__main__":

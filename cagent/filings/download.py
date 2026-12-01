@@ -5,7 +5,7 @@ from typing import Any, Protocol
 
 import requests
 
-from cagent.filings.storage import key, query_filings, read_index, write_index
+from cagent.filings.storage import Filing, Kind, key, query_filings, read_index, write_index
 
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
 
@@ -17,9 +17,9 @@ class DownloadSession(Protocol):
 def download_filings(
     root: str | Path,
     stock_code: str,
-    kind: str = "annual",
+    kind: Kind = "annual",
     market: str = "cn",
-) -> list[dict[str, Any]]:
+) -> list[Filing]:
     stock_dir = Path(root) / market / stock_code
     index_path = stock_dir / "index.jsonl"
     filings = query_filings(root, stock_code, kind, market=market)

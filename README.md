@@ -17,7 +17,7 @@
 
 ## 依赖模型
 
-- [Qwen3.6-35B-A3B-MTP-GGUF](https://www.modelscope.cn/models/unsloth/Qwen3.6-35B-A3B-MTP-GGUF)
+- [ggml-org/Qwen4-35B-A3B-GGUF](https://www.modelscope.cn/models/ggml-org/Qwen4-35B-A3B-GGUF)
 文本生成（标注、摘要、叙事、装配、对账），
 - [OvisOCR3](https://www.modelscope.cn/models/ATH-MaaS/OvisOCR3)
 端到端把 PDF 页面转成 markdown（表格 HTML、公式 LaTeX），vLLM 服务托管。
@@ -27,12 +27,13 @@
 ```bash
 # 文本服务：端口必须是 9931（与分析代码里写死的服务地址一致）
 # 不必指定模型：主入口连上服务后自动用它当前加载的那个
-llama-server \
-  -m ~/.cache/modelscope/models/unsloth--Qwen3.6-35B-A3B-MTP-GGUF/snapshots/master/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf \
-  -c 65536 -ngl 99 -cmoe --moe-cache-mib 7000 --moe-cache-cpu-share 0 -lm mlock -fa on \
-  -ctk q8_0 -ctv q8_0 \
-  -b 2048 -ub 2048 \
-  -t 8 -np 1 --reasoning off --port 9931
+llama-server -a Qwen4-35B-A3B \
+  -m ~/.cache/modelscope/models/ggml-org--Qwen4-35B-A3B-GGUF/snapshots/master/Qwen4-35B-A3B-Q4_K-00001-of-00003.gguf \
+  --mmproj ~/.cache/modelscope/models/ggml-org--Qwen4-35B-A3B-GGUF/snapshots/master/mmproj-Qwen4-35B-A3B-Q8_0.gguf \
+  -c 131072 -ngl 99 -cmoe --moe-cache-mib 4000 -fa on \
+  -ctk q8_0 -ctv q8_0 -b 4096 -ub 4096 -t 8 -np 1 \
+  -lm mlock --lazy-mode off \
+  --reasoning on --port 9931 
 ```
 
 ```bash

@@ -17,3 +17,6 @@ log/
 tmp/
 # 数据目录
 .data/
+# 参考项目
+refer/
+

@@ -21,7 +21,7 @@ class ServiceKind(str, Enum):
 TEXT_PORT = 9931
 OCR_PORT = 8000
 STARTUP_TIMEOUT = 600
-TEXT_MODEL = "~/.cache/modelscope/models/unsloth--Qwen3.6-35B-A3B-MTP-GGUF/snapshots/master/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf"
+TEXT_MODEL = "~/.cache/modelscope/models/ggml-org--Qwen4-35B-A3B-GGUF/snapshots/master/Qwen4-35B-A3B-Q4_K-00001-of-00003.gguf"
 OCR_MODEL = "~/.cache/modelscope/models/ATH-MaaS--OvisOCR3/snapshots/master/"
 
 
@@ -72,9 +72,10 @@ def text_service() -> ServiceProcess:
     command = [
         "llama-server",
         "-m", str(Path(TEXT_MODEL).expanduser()),
-        "-c", "65536", "-ngl", "99", "-cmoe", "--moe-cache-mib", "7000", "--moe-cache-cpu-share", "0",
-        "-lm", "mlock", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "-b", "2048", "-ub", "2048",
-        "-t", "8", "-np", "1", "--reasoning", "off", "--port", str(TEXT_PORT),
+        "-c", "131072", "-ngl", "99", "-cmoe", "--moe-cache-mib", "4300",
+        "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "-b", "4096", "-ub", "4096",
+        "-t", "8", "-np", "1", "-lm", "mlock", "--lazy-mode", "auto",
+        "--reasoning", "on", "--port", str(TEXT_PORT),
     ]
     return ServiceProcess("文本模型服务", command, f"http://localhost:{TEXT_PORT}/health", Path("log/llama-server.log"))
 

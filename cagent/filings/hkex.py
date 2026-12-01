@@ -6,7 +6,7 @@ from typing import Any
 
 import requests
 
-from cagent.filings.storage import merge_save, sort
+from cagent.filings.storage import Filing, Kind, merge_save, sort
 
 HKEX_SEARCH_URL = "https://www1.hkexnews.hk/search/titlesearch.xhtml"
 HKEX_API_URL = "https://www1.hkexnews.hk/search/titleSearchServlet.do"
@@ -52,7 +52,7 @@ def _resolve_stock_id(session: requests.Session, stock_code: str) -> str:
     return stock_id
 
 
-def _params(stock_id: str, kind: str, date_from: datetime, date_to: datetime, row_range: int) -> dict[str, str]:
+def _params(stock_id: str, kind: Kind, date_from: datetime, date_to: datetime, row_range: int) -> dict[str, str]:
     return {
         "sortDir": "0",
         "sortByOptions": "DateTime",
@@ -83,7 +83,7 @@ def _fetch_rows(session: requests.Session, params: dict[str, str]) -> dict[str, 
     return response.json()
 
 
-def _announcement(raw: dict[str, Any], kind: str, params: dict[str, str]) -> dict[str, Any]:
+def _announcement(raw: dict[str, Any], kind: Kind, params: dict[str, str]) -> Filing:
     link = raw.get("FILE_LINK", "")
     title = _clean(raw.get("TITLE", "")).replace("&#x3b;", ";").replace("&amp;", "&").replace("&#x2f;", "/").replace("&#x2F;", "/")
     return {
@@ -103,7 +103,7 @@ def _announcement(raw: dict[str, Any], kind: str, params: dict[str, str]) -> dic
     }
 
 
-def _matches_kind(filing: dict[str, Any], kind: str) -> bool:
+def _matches_kind(filing: Filing, kind: Kind) -> bool:
     title = filing["title"]
     if filing["adjunctType"].upper() != "PDF":
         return False
@@ -128,11 +128,11 @@ def _matches_kind(filing: dict[str, Any], kind: str) -> bool:
 def fetch_filings(
     root: str | Path,
     stock_code: str,
-    kind: str = "annual",
+    kind: Kind = "annual",
     date_from: datetime | None = None,
     date_to: datetime | None = None,
     market: str = "hk",
-) -> list[dict[str, Any]]:
+) -> list[Filing]:
     if kind not in SEARCH_KEYS:
         raise ValueError(f"未知公告类型: {kind}")
     today = datetime.now()
@@ -145,7 +145,7 @@ def fetch_filings(
     session = requests.Session()
     session.headers.update({"User-Agent": USER_AGENT})
     stock_id = _resolve_stock_id(session, stock_code)
-    filings: list[dict[str, Any]] = []
+    filings: list[Filing] = []
     fetched = 0
     while True:
         params = _params(stock_id, kind, date_from, date_to, fetched + 5000)

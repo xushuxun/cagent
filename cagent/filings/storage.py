@@ -3,24 +3,42 @@ import os
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, NotRequired, TypedDict
+
+Kind = Literal["annual", "quarterly", "prospectus", "dividend", "rights_issue", "share_placement", "convertible_bond"]
 
 
-def key(announcement: dict[str, Any]) -> str:
+class Filing(TypedDict):
+    announcementId: str
+    secCode: str
+    secName: str
+    title: str
+    kind: Kind
+    announcementDate: str
+    adjunctUrl: str
+    adjunctType: str
+    adjunctSize: int | str
+    pdfUrl: str
+    localFile: str | None
+    params: dict[str, Any]
+    raw: NotRequired[dict[str, Any]]
+
+
+def key(announcement: Filing) -> str:
     return str(announcement.get("announcementId") or announcement.get("adjunctUrl") or "")
 
 
-def sort(announcements: list[dict[str, Any]]) -> None:
+def sort(announcements: list[Filing]) -> None:
     announcements.sort(key=lambda item: (not item.get("announcementDate"), item.get("announcementDate", ""), key(item)))
 
 
-def read_index(path: Path) -> list[dict[str, Any]]:
+def read_index(path: Path) -> list[Filing]:
     if not path.exists():
         return []
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
-def write_index(index_path: Path, announcements: list[dict[str, Any]]) -> None:
+def write_index(index_path: Path, announcements: list[Filing]) -> None:
     index_path.parent.mkdir(parents=True, exist_ok=True)
     sort(announcements)
     with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=index_path.parent, delete=False) as file:
@@ -35,7 +53,7 @@ def write_index(index_path: Path, announcements: list[dict[str, Any]]) -> None:
             temporary.unlink(missing_ok=True)
 
 
-def merge_save(index_path: Path, filings: list[dict[str, Any]], keep: Callable[[dict[str, Any]], bool]) -> None:
+def merge_save(index_path: Path, filings: list[Filing], keep: Callable[[Filing], bool]) -> None:
     merged = {key(item): item for item in read_index(index_path) if key(item) and keep(item)}
     for filing in filings:
         filing_key = key(filing)
@@ -53,13 +71,10 @@ def merge_save(index_path: Path, filings: list[dict[str, Any]], keep: Callable[[
 def query_filings(
     root: str | Path,
     stock_code: str,
-    kind: str | None = None,
+    kind: Kind | None = None,
     params: dict[str, Any] | None = None,
     market: str = "cn",
-) -> list[dict[str, Any]]:
-    kinds = {"annual", "quarterly", "prospectus", "dividend", "rights_issue", "share_placement", "convertible_bond"}
-    if kind is not None and kind not in kinds:
-        raise ValueError(f"未知公告类型: {kind}")
+) -> list[Filing]:
     conditions = {name: str(value) for name, value in (params or {}).items()}
     result = []
     for filing in read_index(Path(root) / market / stock_code / "index.jsonl"):
