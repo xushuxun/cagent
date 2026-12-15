@@ -29,10 +29,10 @@ def generate_answer_from_long_document(
             content = "\n\n".join(f"<answer>\n{answer}\n</answer>" for answer in answers)
             prompt += (
                 f"\n\n以下是前面各块已累计的答案：\n{content}\n"
-                "参照已有答案，只补充当前块中尚未覆盖的新事实；不要重复或改写已有答案。没有新信息时留空。"
+                "参照已有答案，只补充当前块中会实质改变原答案的新信息。"
+                "同类例子、项目清单、科目细节或次要内容展开不算必要补充；不要重复或改写已有答案。没有新信息时留空。"
             )
-        response = agent.chat(messages=[{"role": "user", "content": prompt}], max_tokens=max_tokens, temperature=0)
-        answer = str(response["choices"][0]["message"].get("content") or "").strip()
+        answer = agent.chat_text(prompt, max_tokens=max_tokens)
         if answer:
             answers.append(answer)
         elif index == 0:
@@ -43,7 +43,7 @@ def generate_answer_from_long_document(
     content = "\n\n".join(f"<answer>\n{answer}\n</answer>" for answer in answers)
     prompt = fixed_prompt + (
         f"\n\n以下是根据文档不同部分依次积累的答案：\n{content}\n"
-        "合并这些答案，删除重复和无关细节，消解冲突并补足遗漏，遵守原写作要求与字数限制，只输出最终答案。"
+        "合并这些答案，只保留完成原始任务所必需的内容，不得加入草稿之外的新事实。"
+        "优先保留核心答案和主要过程，删除评价、宣传、重复及次要细节；不得为补充内容而突破原任务的字数限制。只输出最终答案。"
     )
-    response = agent.chat(messages=[{"role": "user", "content": prompt}], max_tokens=max_tokens, temperature=0)
-    return str(response["choices"][0]["message"].get("content") or "").strip()
+    return agent.chat_text(prompt, max_tokens=max_tokens)

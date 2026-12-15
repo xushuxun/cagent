@@ -1,7 +1,4 @@
-"""生意模式：读最新年报，白描客户、产品、收入来源、成本去向和经营流程。
-
-不写财务数字，不标页码。
-"""
+"""生意模式：白描经营过程，不写财务数字和页码。"""
 
 import argparse
 import textwrap
@@ -12,22 +9,8 @@ from cagent.core.document_qa import generate_answer_from_long_document
 from cagent.core.llm import Agent
 
 
-def describe_business(agent: Agent, reader: PdfReader, pages: list[int]) -> str:
-    """根据年报相关章节，白描当前的生意过程。"""
-    template = textwrap.dedent("""
-        <annual-report>
-        {document}
-        </annual-report>
-
-        你在阅读一份上市公司年报，只说明生意是怎么做的。
-        讲清客户、产品或服务、收入来源、成本去向、研发采购生产销售交付流程、上下游关系，以及区域和渠道结构。
-        按披露内容白描，去掉管理层的宣传话术，不写财务数字，不标页码。全文控制在 600 字以内。
-    """).strip()
-    return generate_answer_from_long_document(agent, reader, pages, template)
-
-
 def build_business_section(agent: Agent, stock_dir: Path) -> str:
-    """选取最新年报，返回《生意模式》Markdown。"""
+    """读取最新年报并生成生意过程白描。"""
     annual_reports = sorted(stock_dir.glob("*.pdf", case_sensitive=False))
     if not annual_reports:
         raise FileNotFoundError(f"{stock_dir} 没有年报 PDF，请先下载公告")
@@ -36,7 +19,94 @@ def build_business_section(agent: Agent, stock_dir: Path) -> str:
         选择公司介绍、主要业务、行业情况、管理层讨论和风险因素，用于理解生意模式。
         排除财务报告。
     """).strip())
-    return describe_business(agent, reader, pages)
+    template = textwrap.dedent("""
+        <annual-report>
+        {document}
+        </annual-report>
+
+        <task>
+        按一笔生意的发生顺序讲清：卖什么、卖给谁、如何生产和交付、如何收费、成本花在哪、经营需要占用什么资本。
+        如何收费指谁因购买什么而付钱、按什么方式收费；收入确认和结算规则未明确披露就不写。
+        资本占用只指存货、应收、固定资产等经营资产，不写融资和分红。
+        </task>
+
+        <requirements>
+        全文 400—600 字，只输出内容草稿，不写标题或小节，结构由后续步骤处理。
+        多业务公司优先讲主要业务，其他业务简要带过；年报未披露的方面略去。
+        不按业务板块罗列，不罗列品牌、技术项目、合作事项和经营里程碑。
+        去掉管理层宣传话术，不写任何金额、比例或数量，不标页码。
+        </requirements>
+
+        <examples>
+        坏的写法：某公司是行业领先的新能源企业，汽车收入占八成，产品销往一百个国家，研发人员超过十万名。
+        公司通过融资扩大产能，形成强大的核心竞争力。整体属于重资产、高投入的优质制造企业。
+
+        好的写法：某公司向个人消费者销售汽车。公司自产电池等核心部件，采购其他零部件，
+        在自有工厂完成整车制造，再通过经销网络交付。客户为整车销售付款，
+        经营成本主要是原材料、制造、人工和研发。这项生意需要占用存货、应收款和生产设备等经营资产。
+        </examples>
+    """).strip()
+    business = generate_answer_from_long_document(agent, reader, pages, template)
+
+    # 结构与内容分开处理：这里只重排已有事实，不让模型继续补充年报内容。
+    structure_prompt = textwrap.dedent(f"""
+        以下是生意模式内容草稿：
+        <draft>
+        {business}
+        </draft>
+
+        只做结构改写。开头用一两句话概括公司主要靠什么、向谁提供什么。
+        随后按实际经营过程分成 2—4 个短小节，标题根据本节内容自拟，每节聚焦一个核心问题。
+        小节标题加粗，使用简短书面语，优先围绕产品客户、生产交付、收费成本、资本占用等经营环节命名，可按业务特点调整；不用问句或宣传语。
+        内容关联紧密的可以合并，未披露或不重要的环节不写，不按年报目录或业务板块命名。
+        不改变事实，不增加数字、评价或宣传，不重复内容。全文 400—600 字，只输出正文，不写总标题。
+    """).strip()
+    business = agent.chat_text(structure_prompt)
+    if not business:
+        raise ValueError("生意模式结构改写结果为空")
+
+    while len(business) > 800:
+        prompt = textwrap.dedent(f"""
+            以下生意模式正文有 {len(business)} 字，超过限制：
+            <draft>
+            {business}
+            </draft>
+
+            压缩为 400—600 字，保留一两句概览和 2—4 个标题自拟的短小节。
+            删除次要业务展开、评价和宣传，不加入新事实，不写其他标题。
+        """).strip()
+        business = agent.chat_text(prompt)
+        if not business:
+            raise ValueError("生意模式压缩结果为空")
+
+    while True:
+        check_prompt = textwrap.dedent(f"""
+            判断下面正文是否含有评价、宣传、投资判断或跨年比较，而不是只白描当前经营事实。
+
+            “公司属于重资产、高研发投入的优质企业”包含评价。
+            “公司需要厂房、生产设备和存货”是经营事实。
+            “公司拥有自主生产能力”是经营事实；“公司拥有强大竞争力”是评价。
+            “收入有所增长”“毛利率同比变化”属于跨年比较。
+
+            正文：
+            {business}
+        """).strip()
+        has_evaluation = agent.chat_parsed(check_prompt, bool, max_tokens=64)
+        if not has_evaluation:
+            break
+
+        prompt = textwrap.dedent(f"""
+            下面正文含有评价、宣传、投资判断或跨年比较：
+            <draft>
+            {business}
+            </draft>
+
+            只删除或改写这些内容，保留经营事实、现有小节结构和字数限制，不加入新事实，不写总标题。
+        """).strip()
+        business = agent.chat_text(prompt)
+        if not business:
+            raise ValueError("评价性内容修改结果为空")
+    return f"# 生意模式\n\n{business}\n"
 
 
 def main() -> None:

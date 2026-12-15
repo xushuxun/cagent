@@ -39,7 +39,11 @@ class Agent:
         self._write_trace(prompt, content)
         return data
 
-    def chat_parsed[T](self, prompt: str, response_format: type[T], max_tokens: int = 8192) -> T:
+    def chat_text(self, prompt: str, max_tokens: int = 2048) -> str:
+        response = self.chat(messages=[{"role": "user", "content": prompt}], max_tokens=max_tokens, temperature=0)
+        return str(response["choices"][0]["message"].get("content") or "").strip()
+
+    def chat_parsed[T](self, prompt: str, response_format: type[T], max_tokens: int = 2048) -> T:
         adapter = TypeAdapter(response_format)
         wrapped = not is_dataclass(response_format)
         schema: dict[str, Any] = adapter.json_schema()
