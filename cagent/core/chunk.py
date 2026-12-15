@@ -10,7 +10,6 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from cagent.core.llm import Agent
-from cagent.ocr.cli import pdf_to_md
 
 TOC_FILE = "toc.json"
 PAGE_MARKER = re.compile(r"\n?<!-- page (\d+) -->\n")
@@ -43,8 +42,8 @@ class PdfReader:
         self.path = Path(path)
         self.directory = self.path.parent / "derived" / self.path.stem
         self.agent = agent
-        # Workflow 1：加载 OCR 正文并按物理页分页；缺少 Markdown 时才执行 OCR。
-        self._pages: list[str] = self._load_ocr_markdown_pages()
+        # Workflow 1：加载已解析的 Markdown 并按物理页分页。
+        self._pages: list[str] = self._load_parsed_markdown_pages()
         # Workflow 2：优先复用 TOC 缓存；没有缓存时才调用模型构建。
         self._toc: list[Chapter] = self._load_or_build_toc()
 
@@ -64,8 +63,10 @@ class PdfReader:
     def read_physical_pages(self, numbers: Iterable[int]) -> str:
         return "\n\n".join(f"<!-- page {number} -->\n{self.read_physical_page(number)}" for number in numbers)
 
-    def read_physical_pages_by_token_budget(self, numbers: Iterable[int], token_budget: int) -> list[str]:
-        """按完整页装入 token 预算；预算只覆盖原文，prompt 和输出空间由调用方预留。"""
+    def read_physical_pages_by_token_budget(self, numbers: Iterable[int], token_budget: int | None = None) -> list[str]:
+        """按完整页装入 token 预算；默认使用服务实际上下文并预留 4096 tokens。"""
+        if token_budget is None:
+            token_budget = self.agent.n_ctx() - 4096
         if token_budget <= 0:
             raise ValueError("原文 token 预算必须大于 0")
         # Workflow：逐页试装；加入下一页会超预算时，先封存当前块，再从该页开始新块。
@@ -89,11 +90,23 @@ class PdfReader:
     def toc(self) -> list[Chapter]:
         return self._toc
 
-    def _load_ocr_markdown_pages(self) -> list[str]:
-        # PDF 与 OCR Markdown 同目录、同名；页标记拆分后，列表下标 + 1 就是物理页码。
+    def select_relevant_physical_pages(self, prompt: str) -> list[int]:
+        """按输入任务选择相关章节，返回这些章节的物理页码。"""
+        chapters = "\n".join(f"index={index} title={chapter.title}" for index, chapter in enumerate(self.toc))
+        selection_prompt = prompt.strip() + f"\n\n只返回需要阅读的章节序号。\n\n年报目录：\n{chapters}"
+        for _ in range(2):
+            selected = self.agent.chat_parsed(selection_prompt, list[int], max_tokens=512)
+            indexes = sorted({index for index in selected if 0 <= index < len(self.toc)})
+            if indexes:
+                return [page for index in indexes for page in self.toc[index].pages]
+            selection_prompt += "\n上一次没有返回有效章节序号，请从目录中重新选择。"
+        raise ValueError("模型没有选择相关章节")
+
+    def _load_parsed_markdown_pages(self) -> list[str]:
+        # PDF 与已解析 Markdown 同目录、同名；页标记拆分后，列表下标 + 1 就是物理页码。
         content_path = self.path.with_suffix(".md")
         if not content_path.exists():
-            content_path.write_text(pdf_to_md(self.path), encoding="utf-8")
+            raise FileNotFoundError(f"缺少已解析的 {content_path}，请先运行 OCR")
         return self._split_markdown_into_physical_pages(content_path.read_text(encoding="utf-8"))
 
     def _load_or_build_toc(self) -> list[Chapter]:
