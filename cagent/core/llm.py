@@ -15,6 +15,7 @@ LOCAL_API_BASE = "http://localhost:9931/v1"
 class Agent:
     def __init__(self, model: str = LOCAL_MODEL, base_url: str = LOCAL_API_BASE, api_key: str = "local", **defaults: Any):
         self.model = model
+        self.server_url = base_url.removesuffix("/v1")
         self.defaults = {"reasoning_effort": "none", **defaults}
         timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
         self.log_path = Path("log") / f"{timestamp}.jsonl"
@@ -60,6 +61,18 @@ class Agent:
         )
         content = json.loads(result["choices"][0]["message"]["content"] or "{}")
         return adapter.validate_python(content["value"] if wrapped else content)
+
+    def n_ctx(self) -> int:
+        if not hasattr(self, "_n_ctx"):
+            response = self.client.get(f"{self.server_url}/props")
+            response.raise_for_status()
+            self._n_ctx = int(response.json()["default_generation_settings"]["n_ctx"])
+        return self._n_ctx
+
+    def count_tokens(self, text: str) -> int:
+        response = self.client.post(f"{self.server_url}/tokenize", json={"content": text})
+        response.raise_for_status()
+        return len(response.json()["tokens"])
 
     def _write_trace(self, prompt: str, response: str) -> None:
         record = {
