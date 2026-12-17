@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Annotated, Any, Self, get_args, get_origin, get_type_hints
 
 import httpx2
-from pydantic import TypeAdapter
+from pydantic import TypeAdapter, ValidationError
 
 LOCAL_MODEL = "Qwen3.6-35B-A3B"
 LOCAL_API_BASE = "http://localhost:9931/v1"
@@ -16,7 +16,7 @@ class Agent:
     def __init__(self, model: str = LOCAL_MODEL, base_url: str = LOCAL_API_BASE, api_key: str = "local", **defaults: Any):
         self.model = model
         self.server_url = base_url.removesuffix("/v1")
-        self.defaults = {"reasoning_effort": "none", **defaults}
+        self.defaults = {"reasoning_effort": "none", "chat_template_kwargs": {"enable_thinking": False}, **defaults}
         timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
         self.log_path = Path("log") / f"{timestamp}.jsonl"
         print(f"日志：{self.log_path}")
@@ -58,13 +58,20 @@ class Agent:
         if descriptions:
             messages = [*messages, {"role": "user", "content": "字段说明：\n" + "\n".join(f"{name}: {text}" for name, text in descriptions.items())}]
 
-        result = self.chat(
-            messages=messages,
-            max_tokens=max_tokens,
-            response_format={"type": "json_schema", "json_schema": {"name": response_format.__name__, "strict": True, "schema": schema}},
-        )
-        content = json.loads(result["choices"][0]["message"]["content"] or "{}")
-        return adapter.validate_python(content["value"] if wrapped else content)
+        for attempt in range(2):
+            result = self.chat(
+                messages=messages,
+                max_tokens=max_tokens if attempt == 0 else max(max_tokens * 8, 1024),
+                response_format={"type": "json_schema", "json_schema": {"name": response_format.__name__, "strict": True, "schema": schema}},
+            )
+            content = json.loads(result["choices"][0]["message"]["content"] or "{}")
+            try:
+                return adapter.validate_python(content["value"] if wrapped else content)
+            except (KeyError, ValidationError, json.JSONDecodeError):
+                if attempt == 1:
+                    raise
+                messages = [*messages, {"role": "user", "content": "上一次输出为空或不符合 schema，请严格按指定 JSON schema 重新输出。"}]
+        raise AssertionError("unreachable")
 
     def n_ctx(self) -> int:
         if not hasattr(self, "_n_ctx"):

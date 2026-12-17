@@ -35,7 +35,7 @@ llama-server -a Qwen4-35B-A3B \
   --moe-cache-mib 4000 --moe-cache-cpu-share 0.95 \
   -fa on -ctk q8_0 -ctv q8_0 \
   -b 8192 -ub 8192 \
-  -t 8 -np 1 --reasoning off \
+  -t 8 -np 1 --reasoning on \
   --port 9931 -lm mlock --lazy-mode auto
 ```
 

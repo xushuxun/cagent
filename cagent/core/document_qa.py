@@ -20,6 +20,7 @@ def generate_answer_from_long_document(
     if not chunks:
         raise ValueError("没有可生成的文档内容")
 
+    # chunk 必须保持在 prompt 前缀，动态答案只能追加在模板之后，才能让不同任务复用同一批 pages 的 prefix cache。
     answers = []
     for index, chunk in enumerate(chunks):
         prompt = template.format(document=chunk, **values)
