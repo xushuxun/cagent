@@ -96,7 +96,7 @@ def _announcement(raw: dict[str, Any], kind: Kind, params: dict[str, str]) -> Fi
         "adjunctUrl": link,
         "adjunctType": (raw.get("FILE_TYPE", "") or "").upper(),
         "adjunctSize": (raw.get("FILE_INFO", "") or "").strip(),
-        "pdfUrl": f"{HKEX_BASE_URL}{link}" if link.startswith("/") else link,
+        "documentUrl": f"{HKEX_BASE_URL}{link}" if link.startswith("/") else link,
         "localFile": None,
         "params": params,
         "raw": raw,

@@ -18,7 +18,7 @@ class Filing(TypedDict):
     adjunctUrl: str
     adjunctType: str
     adjunctSize: int | str
-    pdfUrl: str
+    documentUrl: str
     localFile: str | None
     params: dict[str, Any]
     raw: NotRequired[dict[str, Any]]
@@ -35,7 +35,15 @@ def sort(announcements: list[Filing]) -> None:
 def read_index(path: Path) -> list[Filing]:
     if not path.exists():
         return []
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    announcements = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        announcement = json.loads(line)
+        legacy_url = announcement.pop("pdfUrl", None)
+        announcement.setdefault("documentUrl", legacy_url or "")
+        announcements.append(announcement)
+    return announcements
 
 
 def write_index(index_path: Path, announcements: list[Filing]) -> None:

@@ -1,10 +1,13 @@
 import os
 import tempfile
+import time
 from pathlib import Path
 from typing import Any, Protocol
 
 import requests
 
+from cagent.filings.sec import REQUEST_INTERVAL as SEC_REQUEST_INTERVAL
+from cagent.filings.sec import USER_AGENT as SEC_USER_AGENT
 from cagent.filings.storage import Filing, Kind, key, query_filings, read_index, write_index
 
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
@@ -25,13 +28,16 @@ def download_filings(
     filings = query_filings(root, stock_code, kind, market=market)
     downloaded = []
     session = requests.Session()
-    session.headers.update({"User-Agent": USER_AGENT})
+    session.headers.update({"User-Agent": SEC_USER_AGENT if market == "us" else USER_AGENT})
     for filing in filings:
         local_file = filing.get("localFile")
         if local_file and (stock_dir / local_file).is_file():
             continue
         filename = f"{filing.get('announcementDate', '')}_{Path(filing['adjunctUrl']).name}"
-        _download_pdf(session, filing["pdfUrl"], stock_dir / filename)
+        expected_prefix = b"%PDF-" if filing["adjunctType"].upper() == "PDF" else None
+        if market == "us":
+            time.sleep(SEC_REQUEST_INTERVAL)
+        _download_file(session, filing["documentUrl"], stock_dir / filename, expected_prefix)
         filing["localFile"] = filename
         announcements = read_index(index_path)
         for index, announcement in enumerate(announcements):
@@ -43,7 +49,7 @@ def download_filings(
     return downloaded
 
 
-def _download_pdf(session: DownloadSession, url: str, destination: Path) -> None:
+def _download_file(session: DownloadSession, url: str, destination: Path, expected_prefix: bytes | None = None) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary_path = None
     try:
@@ -56,8 +62,8 @@ def _download_pdf(session: DownloadSession, url: str, destination: Path) -> None
                     if not chunk:
                         continue
                     if first_chunk:
-                        if not chunk.startswith(b"%PDF-"):
-                            raise ValueError(f"下载内容不是 PDF: {url}")
+                        if expected_prefix is not None and not chunk.startswith(expected_prefix):
+                            raise ValueError(f"下载内容格式不符: {url}")
                         first_chunk = False
                     file.write(chunk)
                 if first_chunk:

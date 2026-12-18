@@ -94,7 +94,7 @@ def _announcement(raw: dict[str, Any], kind: Kind, params: dict[str, str]) -> Fi
         "adjunctUrl": adjunct_url,
         "adjunctType": raw.get("adjunctType", ""),
         "adjunctSize": raw.get("adjunctSize", 0),
-        "pdfUrl": f"{CNINFO_PDF_BASE}{adjunct_url}" if adjunct_url else "",
+        "documentUrl": f"{CNINFO_PDF_BASE}{adjunct_url}" if adjunct_url else "",
         "localFile": None,
         "params": params,
         "raw": raw,
