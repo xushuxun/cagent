@@ -9,6 +9,7 @@ from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from cagent.core.document import DocumentChunk, DocumentSection, select_sections
 from cagent.core.llm import Agent
 
 TOC_FILE = "toc.json"
@@ -37,7 +38,7 @@ class Chapter:
         return list(range(self.start, self.end + 1))
 
 
-class PdfReader:
+class PdfDocumentReader:
     def __init__(self, path: str | Path, agent: Agent):
         self.path = Path(path)
         self.directory = self.path.parent / "derived" / self.path.stem
@@ -63,44 +64,64 @@ class PdfReader:
     def read_physical_pages(self, numbers: Iterable[int]) -> str:
         return "\n\n".join(f"<!-- page {number} -->\n{self.read_physical_page(number)}" for number in numbers)
 
-    def read_physical_pages_by_token_budget(self, numbers: Iterable[int], token_budget: int | None = None) -> list[str]:
-        """按完整页装入 token 预算；默认使用服务实际上下文并预留 4096 tokens。"""
-        if token_budget is None:
-            token_budget = self.agent.n_ctx() - 4096
-        if token_budget <= 0:
-            raise ValueError("原文 token 预算必须大于 0")
-        # Workflow：逐页试装；加入下一页会超预算时，先封存当前块，再从该页开始新块。
+    def _chunk_physical_pages(self, numbers: Iterable[int], token_budget: int) -> list[tuple[tuple[int, ...], str]]:
         chunks = []
         current = ""
+        current_numbers = []
         for number in numbers:
             page = self.read_physical_pages([number])
             if self.agent.count_tokens(page) > token_budget:
                 raise ValueError(f"第 {number} 页自身超过 token 预算 {token_budget}")
             candidate = f"{current}\n\n{page}" if current else page
             if self.agent.count_tokens(candidate) > token_budget:
-                chunks.append(current)
+                chunks.append((tuple(current_numbers), current))
                 current = page
+                current_numbers = [number]
             else:
                 current = candidate
+                current_numbers.append(number)
         if current:
-            chunks.append(current)
+            chunks.append((tuple(current_numbers), current))
         return chunks
+
+    def read_physical_pages_by_token_budget(self, numbers: Iterable[int], token_budget: int | None = None) -> list[str]:
+        """按完整页装入 token 预算；默认使用服务实际上下文并预留 4096 tokens。"""
+        if token_budget is None:
+            token_budget = self.agent.n_ctx() - 4096
+        if token_budget <= 0:
+            raise ValueError("原文 token 预算必须大于 0")
+        return [content for _, content in self._chunk_physical_pages(numbers, token_budget)]
+
+    def read_sections(self, sections: list[DocumentSection], token_budget: int | None = None) -> list[DocumentChunk]:
+        if token_budget is None:
+            token_budget = self.agent.n_ctx() - 4096
+        if token_budget <= 0:
+            raise ValueError("原文 token 预算必须大于 0")
+        chapters = [self.toc[int(section.key)] for section in sections]
+        numbers = [page for chapter in chapters for page in chapter.pages]
+        result = []
+        for pages, content in self._chunk_physical_pages(numbers, token_budget):
+            chunk_sections = tuple(section for section, chapter in zip(sections, chapters, strict=True) if any(page in pages for page in chapter.pages))
+            result.append(DocumentChunk(content, chunk_sections, pages[0], pages[-1]))
+        return result
 
     @property
     def toc(self) -> list[Chapter]:
         return self._toc
 
+    @property
+    def sections(self) -> list[DocumentSection]:
+        return [DocumentSection(str(index), chapter.title) for index, chapter in enumerate(self.toc)]
+
+    def read_opening(self) -> str:
+        return self.read_physical_page(1)
+
+    def select_relevant_sections(self, prompt: str) -> list[DocumentSection]:
+        return select_sections(self.agent, self.sections, prompt)
+
     def select_relevant_physical_pages(self, prompt: str) -> list[int]:
-        """按输入任务选择相关章节，返回这些章节的物理页码。"""
-        chapters = "\n".join(f"index={index} title={chapter.title}" for index, chapter in enumerate(self.toc))
-        selection_prompt = prompt.strip() + f"\n\n只返回需要阅读的章节序号。\n\n年报目录：\n{chapters}"
-        for _ in range(2):
-            selected = self.agent.chat_parsed(selection_prompt, list[int], max_tokens=512)
-            indexes = sorted({index for index in selected if 0 <= index < len(self.toc)})
-            if indexes:
-                return [page for index in indexes for page in self.toc[index].pages]
-            selection_prompt += "\n上一次没有返回有效章节序号，请从目录中重新选择。"
-        raise ValueError("模型没有选择相关章节")
+        sections = self.select_relevant_sections(prompt)
+        return [page for section in sections for page in self.toc[int(section.key)].pages]
 
     def _load_parsed_markdown_pages(self) -> list[str]:
         # PDF 与已解析 Markdown 同目录、同名；页标记拆分后，列表下标 + 1 就是物理页码。
@@ -122,9 +143,8 @@ class PdfReader:
 
     def _extract_and_align_toc(self) -> list[Chapter]:
         # TOC workflow 1：读取年报开头，提取目录中的章节标题和印刷页码。
-        prompt = (
-            "从下面的年报页面中提取目录。每页开头有 <!-- page N -->。\n"
-            "只收录目录实际列出的章节，不补全，不输出正文标题。\n\n" + self.read_physical_pages(range(1, min(12, self.page_count) + 1))
+        prompt = "从下面的年报页面中提取目录。每页开头有 <!-- page N -->。\n只收录目录实际列出的章节，不补全，不输出正文标题。\n\n" + self.read_physical_pages(
+            range(1, min(12, self.page_count) + 1)
         )
         entries = self.agent.chat_parsed(prompt, TocEntries, max_tokens=1024).entries
 
@@ -181,9 +201,8 @@ class PdfReader:
         raise ValueError(f"无法定位章节起始页：{title}")
 
     def _is_physical_page_chapter_start(self, title: str, page: int) -> bool:
-        prompt = (
-            f"判断页面是否是章节“{title}”的正文起始页。章节标题或章节扉页算起始页；目录、页眉页脚和其他章节中的引用不算。\n\n"
-            + self.read_physical_page(page)
+        prompt = f"判断页面是否是章节“{title}”的正文起始页。章节标题或章节扉页算起始页；目录、页眉页脚和其他章节中的引用不算。\n\n" + self.read_physical_page(
+            page
         )
         return self.agent.chat_parsed(prompt, bool, max_tokens=64)
 
@@ -203,7 +222,7 @@ class PdfReader:
 if __name__ == "__main__":
     pdf_path = Path(".data/cn/002594/2026-03-28_1225045351.PDF")
     with Agent() as agent:
-        reader = PdfReader(pdf_path, agent)
+        reader = PdfDocumentReader(pdf_path, agent)
         print(f"{reader.page_count} 页，{len(reader.toc)} 个章节")
         for chapter in reader.toc:
             print(f"{chapter.start:>3}-{chapter.end:<3} {chapter.title}")

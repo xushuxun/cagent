@@ -2,25 +2,29 @@
 
 from typing import Any
 
-from cagent.core.chunk import PdfReader
+from cagent.core.document import DocumentReader, DocumentSection
 from cagent.core.llm import Agent
 
 
 def generate_answer_from_long_document(
     agent: Agent,
-    reader: PdfReader,
-    pages: list[int],
+    reader: DocumentReader,
+    sections: list[DocumentSection],
     template: str,
     max_tokens: int = 2048,
     **values: Any,
 ) -> str:
     """用包含 {document} 的模板回答长文档任务；values 提供模板中的其他变量。"""
+    chunks = reader.read_sections(sections)
+    return generate_answer_from_text_chunks(agent, [chunk.content for chunk in chunks], template, max_tokens, **values)
+
+
+def generate_answer_from_text_chunks(agent: Agent, chunks: list[str], template: str, max_tokens: int = 2048, **values: Any) -> str:
     fixed_prompt = template.format(document="", **values)
-    chunks = reader.read_physical_pages_by_token_budget(pages)
     if not chunks:
         raise ValueError("没有可生成的文档内容")
 
-    # chunk 必须保持在 prompt 前缀，动态答案只能追加在模板之后，才能让不同任务复用同一批 pages 的 prefix cache。
+    # 原文 chunk 保持在 prompt 前缀，动态答案只能追加在模板之后，以复用 prefix cache。
     answers = []
     for index, chunk in enumerate(chunks):
         prompt = template.format(document=chunk, **values)

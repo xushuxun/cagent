@@ -4,21 +4,18 @@ import argparse
 import textwrap
 from pathlib import Path
 
-from cagent.core.chunk import PdfReader
+from cagent.core.document import DocumentReader, DocumentSection, open_document
 from cagent.core.document_qa import generate_answer_from_long_document
 from cagent.core.llm import Agent
 
 
-def extract_report_year(agent: Agent, reader: PdfReader) -> int:
+def extract_report_year(agent: Agent, reader: DocumentReader) -> int:
     """从年报封面识别报告年度，不使用公告日期。"""
-    prompt = (
-        '从年报封面识别报告年度，不要使用公告日期。例如封面写“2021 年年度报告”，应输出 {"value": 2021}。\n\n'
-        + reader.read_physical_pages([1])
-    )
+    prompt = '从年报封面识别报告年度，不要使用公告日期。例如封面写“2021 年年度报告”，应输出 {"value": 2021}。\n\n' + reader.read_opening()
     return agent.chat_parsed(prompt, int)
 
 
-def extract_management_view(agent: Agent, reader: PdfReader, pages: list[int]) -> str:
+def extract_management_view(agent: Agent, reader: DocumentReader, sections: list[DocumentSection]) -> str:
     """单独提取管理层对经营环境的判断。"""
     template = textwrap.dedent("""
         <annual-report>
@@ -47,10 +44,10 @@ def extract_management_view(agent: Agent, reader: PdfReader, pages: list[int]) -
         </bad-case>
         </examples>
     """).strip()
-    return generate_answer_from_long_document(agent, reader, pages, template, max_tokens=512)
+    return generate_answer_from_long_document(agent, reader, sections, template, max_tokens=512)
 
 
-def extract_major_decisions(agent: Agent, reader: PdfReader, pages: list[int]) -> str:
+def extract_major_decisions(agent: Agent, reader: DocumentReader, sections: list[DocumentSection]) -> str:
     """单独提取改变经营路径的重大决策。"""
     template = textwrap.dedent("""
         <annual-report>
@@ -85,7 +82,7 @@ def extract_major_decisions(agent: Agent, reader: PdfReader, pages: list[int]) -
         </bad-case>
         </examples>
     """).strip()
-    return generate_answer_from_long_document(agent, reader, pages, template, max_tokens=512)
+    return generate_answer_from_long_document(agent, reader, sections, template, max_tokens=512)
 
 
 def compact_cell(agent: Agent, text: str, max_chars: int = 200) -> str:
@@ -116,11 +113,11 @@ def render_cell(text: str) -> str:
 
 def generate_evolution_section(agent: Agent, stock_dir: Path, latest: bool = False) -> str:
     """按年份、管理层观点、重大决策的顺序逐年提取并装配。"""
-    annual_reports = sorted(stock_dir.glob("*.pdf", case_sensitive=False))
+    annual_reports = sorted(path for path in stock_dir.iterdir() if path.is_file() and path.suffix.lower() in {".pdf", ".htm", ".html"})
     if latest:
         annual_reports = annual_reports[-1:]
     if not annual_reports:
-        raise FileNotFoundError(f"{stock_dir} 没有年报 PDF，请先下载公告")
+        raise FileNotFoundError(f"{stock_dir} 没有年报文件，请先下载公告")
 
     rows = [
         "# 历年经营决策\n",
@@ -128,15 +125,17 @@ def generate_evolution_section(agent: Agent, stock_dir: Path, latest: bool = Fal
         "|---|---|---|",
     ]
     for report in annual_reports:
-        reader = PdfReader(report, agent)
+        reader = open_document(report, agent)
         year = extract_report_year(agent, reader)
 
-        pages = reader.select_relevant_physical_pages(textwrap.dedent("""
+        sections = reader.select_relevant_sections(
+            textwrap.dedent("""
             选择行业情况、管理层讨论、主要业务、投资、重要事项、公司治理和股东变动相关章节，用于同时提取管理层环境判断和重大经营决策。
             排除财务报告中的报表附注。
-        """).strip())
-        view = extract_management_view(agent, reader, pages)
-        decisions = extract_major_decisions(agent, reader, pages)
+        """).strip()
+        )
+        view = extract_management_view(agent, reader, sections)
+        decisions = extract_major_decisions(agent, reader, sections)
 
         rows.append(f"| {year} | {render_cell(compact_cell(agent, view))} | {render_cell(compact_cell(agent, decisions))} |")
     return "\n".join(rows)
@@ -145,7 +144,7 @@ def generate_evolution_section(agent: Agent, stock_dir: Path, latest: bool = Fal
 def main() -> None:
     parser = argparse.ArgumentParser(description="生成历年经营演变与决策")
     parser.add_argument("--stock", required=True)
-    parser.add_argument("--market", choices=["cn", "hk"], default="cn")
+    parser.add_argument("--market", choices=["cn", "hk", "us"], default="cn")
     parser.add_argument("--root", type=Path, default=Path(".data"))
     parser.add_argument("--latest", action="store_true", help="只处理最新一份年报，便于快速测试")
     args = parser.parse_args()

@@ -14,6 +14,7 @@ dependencies = [
     "pydantic>=2.14.4",
     "pypdfium2>=5.15.2",
     "requests>=2.34.2",
+    "sec2md>=0.1.25",
 ]
 
 [dependency-groups]

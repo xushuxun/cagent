@@ -4,21 +4,23 @@ import argparse
 import textwrap
 from pathlib import Path
 
-from cagent.core.chunk import PdfReader
+from cagent.core.document import open_document
 from cagent.core.document_qa import generate_answer_from_long_document
 from cagent.core.llm import Agent
 
 
 def build_business_section(agent: Agent, stock_dir: Path) -> str:
     """读取最新年报并生成生意过程白描。"""
-    annual_reports = sorted(stock_dir.glob("*.pdf", case_sensitive=False))
+    annual_reports = sorted(path for path in stock_dir.iterdir() if path.is_file() and path.suffix.lower() in {".pdf", ".htm", ".html"})
     if not annual_reports:
-        raise FileNotFoundError(f"{stock_dir} 没有年报 PDF，请先下载公告")
-    reader = PdfReader(annual_reports[-1], agent)
-    pages = reader.select_relevant_physical_pages(textwrap.dedent("""
+        raise FileNotFoundError(f"{stock_dir} 没有年报文件，请先下载公告")
+    reader = open_document(annual_reports[-1], agent)
+    sections = reader.select_relevant_sections(
+        textwrap.dedent("""
         选择公司介绍、主要业务、行业情况、管理层讨论和风险因素，用于理解生意模式。
         排除财务报告。
-    """).strip())
+    """).strip()
+    )
     template = textwrap.dedent("""
         <annual-report>
         {document}
@@ -46,7 +48,7 @@ def build_business_section(agent: Agent, stock_dir: Path) -> str:
         经营成本主要是原材料、制造、人工和研发。这项生意需要占用存货、应收款和生产设备等经营资产。
         </examples>
     """).strip()
-    business = generate_answer_from_long_document(agent, reader, pages, template)
+    business = generate_answer_from_long_document(agent, reader, sections, template)
 
     # 结构与内容分开处理：这里只重排已有事实，不让模型继续补充年报内容。
     structure_prompt = textwrap.dedent(f"""
@@ -112,7 +114,7 @@ def build_business_section(agent: Agent, stock_dir: Path) -> str:
 def main() -> None:
     parser = argparse.ArgumentParser(description="生成生意模式")
     parser.add_argument("--stock", required=True)
-    parser.add_argument("--market", choices=["cn", "hk"], default="cn")
+    parser.add_argument("--market", choices=["cn", "hk", "us"], default="cn")
     parser.add_argument("--root", type=Path, default=Path(".data"))
     args = parser.parse_args()
 
