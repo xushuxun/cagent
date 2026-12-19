@@ -27,6 +27,12 @@ class TocEntries:
     entries: list[TocEntry]
 
 
+@dataclass(frozen=True)
+class AlignedEntry:
+    title: str
+    start: int
+
+
 @dataclass
 class Chapter:
     title: str
@@ -98,7 +104,7 @@ class PdfDocumentReader(DocumentReader):
         if token_budget <= 0:
             raise ValueError("原文 token 预算必须大于 0")
         chapters = [self.toc[section.index] for section in sections]
-        numbers = [page for chapter in chapters for page in chapter.pages]
+        numbers = sorted({page for chapter in chapters for page in chapter.pages})
         result = []
         for pages, content in self._chunk_physical_pages(numbers, token_budget):
             chunk_sections = tuple(section for section, chapter in zip(sections, chapters, strict=True) if any(page in pages for page in chapter.pages))
@@ -129,75 +135,67 @@ class PdfDocumentReader(DocumentReader):
         if toc_path.exists():
             return [Chapter(**item) for item in json.loads(toc_path.read_text(encoding="utf-8"))]
         # 缓存未命中时才执行完整 TOC workflow，并持久化结果供后续阅读复用。
-        chapters = self._extract_and_align_toc()
+        chapters = self._build_toc()
         self.directory.mkdir(parents=True, exist_ok=True)
         toc_path.write_text(json.dumps([asdict(chapter) for chapter in chapters], ensure_ascii=False, indent=2), encoding="utf-8")
         return chapters
 
-    def _extract_and_align_toc(self) -> list[Chapter]:
-        # TOC workflow 1：读取年报开头，提取目录中的章节标题和印刷页码。
+    def _build_toc(self) -> list[Chapter]:
+        entries = self._extract_toc_entries()
+        aligned = self._align_toc_entries(entries)
+        return self._build_chapters(aligned)
+
+    def _extract_toc_entries(self) -> list[TocEntry]:
         prompt = "从下面的年报页面中提取目录。每页开头有 <!-- page N -->。\n只收录目录实际列出的章节，不补全，不输出正文标题。\n\n" + self.read_physical_pages(
             range(1, min(12, self.page_count) + 1)
         )
-        entries = self.agent.chat_parsed(prompt, TocEntries, max_tokens=1024).entries
+        return self.agent.chat_parsed(prompt, TocEntries, max_tokens=1024).entries
 
-        # TOC workflow 2：先计算印刷页码到物理页码的 offset，再预测并逐章校验。
-        found = self._align_toc_to_physical_pages(entries)
-
-        # TOC workflow 3：下一章起始页的前一页就是本章结束页；最后一章延伸到文档末尾。
-        chapters = []
-        for index, (title, start) in enumerate(found):
-            end = found[index + 1][1] - 1 if index + 1 < len(found) else self.page_count
-            chapters.append(Chapter(title, start, end))
-        return chapters
-
-    def _align_toc_to_physical_pages(self, entries: list[TocEntry]) -> list[tuple[str, int]]:
+    def _align_toc_entries(self, entries: list[TocEntry]) -> list[AlignedEntry]:
         aligned = []
-        offset = None
         for entry in entries:
             title = entry.title.strip()
             printed_page = entry.printed_page
             if not title or printed_page <= 0:
                 continue
 
-            # 已知 offset 时先预测起始页；单页校验通过就不再读取候选窗口。
-            if offset is not None:
-                start = printed_page + offset
-                in_order = not aligned or start > aligned[-1][1]
-                if 0 < start <= self.page_count and in_order and self._is_physical_page_chapter_start(title, start):
-                    aligned.append((title, start))
-                    continue
-
-            # 没有 offset 或预测失败时，重新定位一章并更新 offset。
-            try:
-                offset = self._compute_printed_to_physical_page_offset(title, printed_page)
-            except ValueError:
-                continue
-            start = printed_page + offset
-            if not aligned or start > aligned[-1][1]:
-                aligned.append((title, start))
+            start = self._locate_chapter_start(title, printed_page)
+            if start is None:
+                raise ValueError(f"无法对齐目录章节: {title}，印刷页: {printed_page}")
+            while start > 1 and self._is_same_chapter_page(title, start - 1):
+                start -= 1
+            if aligned and start <= aligned[-1].start:
+                raise ValueError(f"目录章节物理页顺序异常: {title}，起始页: {start}")
+            aligned.append(AlignedEntry(title, start))
         return aligned
 
-    def _compute_printed_to_physical_page_offset(self, title: str, printed_page: int) -> int:
-        # 先在印刷页码前后 2 页定位，找不到再扩大到前后 4 页。
+    def _locate_chapter_start(self, title: str, printed_page: int) -> int | None:
         for radius in (2, 4):
             candidates = list(range(max(1, printed_page - radius), min(self.page_count, printed_page + radius) + 1))
             prompt = (
-                f"章节标题：{title}\n\n"
+                f"目标章节：{title}\n目录印刷起始页：{printed_page}\n\n"
                 + self.read_physical_pages(candidates)
-                + "\n\n哪一页是正文中该章节标题所在的页？只有正式章节标题或章节扉页才算；目录、页眉页脚和其他章节中的引用不算。"
-                + "输出物理页码，找不到时输出 0。例如页面只有“详见第三节”，应输出 0。"
+                + "\n\n哪一页是该章节正文的第一页？相同标题的续页不算。输出物理页码，找不到时输出 0。"
             )
             page = self.agent.chat_parsed(prompt, int, max_tokens=64)
             if page in candidates:
-                return page - printed_page
-        raise ValueError(f"无法定位章节起始页：{title}")
+                return page
+        return None
 
-    def _is_physical_page_chapter_start(self, title: str, page: int) -> bool:
-        prompt = f"判断页面是否是章节“{title}”的正文起始页。章节标题或章节扉页算起始页；目录、页眉页脚和其他章节中的引用不算。\n\n" + self.read_physical_page(
-            page
+    def _is_same_chapter_page(self, title: str, page: int) -> bool:
+        prompt = (
+            f"判断页面是否属于章节“{title}”的正文。目录引用、页眉页脚或其他章节中的提及不算。\n\n"
+            + self.read_physical_page(page)
         )
         return self.agent.chat_parsed(prompt, bool, max_tokens=64)
+
+    def _build_chapters(self, aligned: list[AlignedEntry]) -> list[Chapter]:
+        chapters = []
+        for index, entry in enumerate(aligned):
+            # 相邻章节共享边界页，覆盖章节标题位于页面中部的交接情况。
+            end = aligned[index + 1].start if index + 1 < len(aligned) else self.page_count
+            chapters.append(Chapter(entry.title, entry.start, end))
+        return chapters
 
     @staticmethod
     def _split_markdown_into_physical_pages(content: str) -> list[str]:

@@ -19,7 +19,7 @@ class Agent:
         self.defaults = {"reasoning_effort": "none", "chat_template_kwargs": {"enable_thinking": False}, **defaults}
         timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
         self.log_path = Path("log") / f"{timestamp}.jsonl"
-        print(f"日志：{self.log_path}")
+        print(f"log: {self.log_path}")
         self.lock = threading.Lock()
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
         self.client = httpx2.Client(base_url=base_url, headers=headers, timeout=600, trust_env=False)
