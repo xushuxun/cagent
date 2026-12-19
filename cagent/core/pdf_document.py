@@ -9,7 +9,7 @@ from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from cagent.core.document import DocumentChunk, DocumentSection, select_sections
+from cagent.core.document import DocumentChunk, DocumentReader, DocumentSection
 from cagent.core.llm import Agent
 
 TOC_FILE = "toc.json"
@@ -38,7 +38,7 @@ class Chapter:
         return list(range(self.start, self.end + 1))
 
 
-class PdfDocumentReader:
+class PdfDocumentReader(DocumentReader):
     def __init__(self, path: str | Path, agent: Agent):
         self.path = Path(path)
         self.directory = self.path.parent / "derived" / self.path.stem
@@ -97,7 +97,7 @@ class PdfDocumentReader:
             token_budget = self.agent.n_ctx() - 4096
         if token_budget <= 0:
             raise ValueError("原文 token 预算必须大于 0")
-        chapters = [self.toc[int(section.key)] for section in sections]
+        chapters = [self.toc[section.index] for section in sections]
         numbers = [page for chapter in chapters for page in chapter.pages]
         result = []
         for pages, content in self._chunk_physical_pages(numbers, token_budget):
@@ -111,17 +111,10 @@ class PdfDocumentReader:
 
     @property
     def sections(self) -> list[DocumentSection]:
-        return [DocumentSection(str(index), chapter.title) for index, chapter in enumerate(self.toc)]
+        return [DocumentSection(index, chapter.title) for index, chapter in enumerate(self.toc)]
 
     def read_opening(self) -> str:
         return self.read_physical_page(1)
-
-    def select_relevant_sections(self, prompt: str) -> list[DocumentSection]:
-        return select_sections(self.agent, self.sections, prompt)
-
-    def select_relevant_physical_pages(self, prompt: str) -> list[int]:
-        sections = self.select_relevant_sections(prompt)
-        return [page for section in sections for page in self.toc[int(section.key)].pages]
 
     def _load_parsed_markdown_pages(self) -> list[str]:
         # PDF 与已解析 Markdown 同目录、同名；页标记拆分后，列表下标 + 1 就是物理页码。

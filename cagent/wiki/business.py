@@ -15,7 +15,7 @@ def build_business_section(agent: Agent, stock_dir: Path) -> str:
     if not annual_reports:
         raise FileNotFoundError(f"{stock_dir} 没有年报文件，请先下载公告")
     reader = open_document(annual_reports[-1], agent)
-    sections = reader.select_relevant_sections(
+    sections = reader.select_sections(
         textwrap.dedent("""
         选择公司介绍、主要业务、行业情况、管理层讨论和风险因素，用于理解生意模式。
         排除财务报告。

@@ -4,7 +4,7 @@ import sec2md
 from sec2md.models import Section
 from sec2md.sections import FilingType
 
-from cagent.core.document import DocumentChunk, DocumentSection, select_sections
+from cagent.core.document import DocumentChunk, DocumentReader, DocumentSection
 from cagent.core.llm import Agent
 from cagent.filings.storage import read_index
 
@@ -18,7 +18,7 @@ def _filing_type(path: Path) -> FilingType:
     raise ValueError(f"无法从 {path.parent / 'index.jsonl'} 确定 {path.name} 的年报类型")
 
 
-class SecDocumentReader:
+class SecDocumentReader(DocumentReader):
     def __init__(self, path: str | Path, agent: Agent, filing_type: FilingType | None = None):
         self.path = Path(path)
         self.agent = agent
@@ -27,13 +27,10 @@ class SecDocumentReader:
 
     @property
     def sections(self) -> list[DocumentSection]:
-        return [DocumentSection(str(index), f"{section.item} {section.item_title}") for index, section in enumerate(self._sections)]
+        return [DocumentSection(index, f"{section.item} {section.item_title}") for index, section in enumerate(self._sections)]
 
     def read_opening(self) -> str:
         return self.pages[0].content
-
-    def select_relevant_sections(self, prompt: str) -> list[DocumentSection]:
-        return select_sections(self.agent, self.sections, prompt)
 
     def read_sections(self, sections: list[DocumentSection], token_budget: int | None = None) -> list[DocumentChunk]:
         if token_budget is None:
@@ -42,7 +39,7 @@ class SecDocumentReader:
             raise ValueError("原文 token 预算必须大于 0")
         result = []
         for section in sections:
-            native: Section = self._sections[int(section.key)]
+            native: Section = self._sections[section.index]
             for chunk in sec2md.chunk_pages(native.pages, chunk_size=token_budget):
                 first_page, last_page = chunk.page_range
                 header = f"Section: {section.title}\nPages: {first_page}-{last_page}"

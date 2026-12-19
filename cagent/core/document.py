@@ -1,6 +1,7 @@
+import json
+from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol, runtime_checkable
 
 from sec2md.sections import FilingType
 
@@ -9,7 +10,7 @@ from cagent.core.llm import Agent
 
 @dataclass(frozen=True)
 class DocumentSection:
-    key: str
+    index: int
     title: str
 
 
@@ -22,28 +23,30 @@ class DocumentChunk:
     element_ids: tuple[str, ...] = ()
 
 
-@runtime_checkable
-class DocumentReader(Protocol):
+class DocumentReader(ABC):
+    agent: Agent
+
     @property
+    @abstractmethod
     def sections(self) -> list[DocumentSection]: ...
 
+    @abstractmethod
     def read_opening(self) -> str: ...
 
-    def select_relevant_sections(self, prompt: str) -> list[DocumentSection]: ...
-
+    @abstractmethod
     def read_sections(self, sections: list[DocumentSection], token_budget: int | None = None) -> list[DocumentChunk]: ...
 
-
-def select_sections(agent: Agent, sections: list[DocumentSection], prompt: str) -> list[DocumentSection]:
-    chapters = "\n".join(f"index={index} title={section.title}" for index, section in enumerate(sections))
-    selection_prompt = prompt.strip() + f"\n\n只返回需要阅读的章节序号。\n\n年报目录：\n{chapters}"
-    for _ in range(2):
-        selected = agent.chat_parsed(selection_prompt, list[int], max_tokens=512)
-        indexes = sorted({index for index in selected if 0 <= index < len(sections)})
-        if indexes:
-            return [sections[index] for index in indexes]
-        selection_prompt += "\n上一次没有返回有效章节序号，请从目录中重新选择。"
-    raise ValueError("模型没有选择相关章节")
+    def select_sections(self, prompt: str) -> list[DocumentSection]:
+        choices = {f"S{position}": section for position, section in enumerate(self.sections)}
+        catalog = json.dumps([{"id": choice, "title": section.title} for choice, section in choices.items()], ensure_ascii=False)
+        selection_prompt = prompt.strip() + f"\n\n返回需要阅读目录项的 id。\n\n目录：\n{catalog}"
+        for _ in range(2):
+            selected = self.agent.chat_parsed(selection_prompt, list[str], max_tokens=512)
+            selected_ids = set(selected)
+            if selected_ids and selected_ids <= choices.keys():
+                return [section for choice, section in choices.items() if choice in selected_ids]
+            selection_prompt += f"\n上一次返回 {selected}，其中包含空选择或无效 id。只返回目录中的 id。"
+        raise ValueError("模型没有选择相关章节")
 
 
 def open_document(path: str | Path, agent: Agent, filing_type: FilingType | None = None) -> DocumentReader:

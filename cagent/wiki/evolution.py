@@ -128,7 +128,7 @@ def generate_evolution_section(agent: Agent, stock_dir: Path, latest: bool = Fal
         reader = open_document(report, agent)
         year = extract_report_year(agent, reader)
 
-        sections = reader.select_relevant_sections(
+        sections = reader.select_sections(
             textwrap.dedent("""
             选择行业情况、管理层讨论、主要业务、投资、重要事项、公司治理和股东变动相关章节，用于同时提取管理层环境判断和重大经营决策。
             排除财务报告中的报表附注。
