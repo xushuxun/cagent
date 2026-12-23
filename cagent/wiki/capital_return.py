@@ -2,13 +2,13 @@
 
 import argparse
 import json
-import textwrap
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Literal
 
-from cagent.core.document import DocumentReader, open_document
+from cagent.core.document import open_document
 from cagent.core.llm import Agent
+from cagent.core.prompt import build_prompt
 
 Concept = Literal[
     "资本与隐藏项",
@@ -30,17 +30,7 @@ CONCEPTS: list[tuple[Concept, str]] = [
     ("支撑口径与经营决策", "基本口径、审计、会计政策/范围变化、经营决策及后续结果、业务变化与解释"),
 ]
 CONCEPT_ORDER = {name: index for index, (name, _) in enumerate(CONCEPTS)}
-CHUNK_MAX_PAGES = 6
-CHUNK_MAX_TOKENS = 6000
-CHUNK_OVERLAP_PAGES = 1
 MAX_LABEL_TOKENS = 512
-
-
-@dataclass(frozen=True)
-class PageChunk:
-    start_page: int
-    end_page: int
-    content: str
 
 
 @dataclass
@@ -70,79 +60,44 @@ class ReportMaterials:
     error: str | None = None
 
 
-def _page_content(reader: DocumentReader, number: int) -> str:
-    page = reader.pages[number - 1]
-    return page if isinstance(page, str) else page.content
-
-
-def _build_chunks(agent: Agent, reader: DocumentReader) -> list[PageChunk]:
-    page_count = len(reader.pages)
-    if page_count == 0:
-        return []
-    pages = {number: f"<!-- page {number} -->\n{_page_content(reader, number)}" for number in range(1, page_count + 1)}
-    tokens = {number: agent.count_tokens(pages[number]) for number in range(1, page_count + 1)}
-    chunks: list[PageChunk] = []
-    start = 1
-    while start <= page_count:
-        end = start
-        token_count = tokens[start]
-        while end + 1 <= page_count and end - start + 1 < CHUNK_MAX_PAGES and token_count + tokens[end + 1] <= CHUNK_MAX_TOKENS:
-            end += 1
-            token_count += tokens[end]
-        chunks.append(PageChunk(start, end, "\n\n".join(pages[number] for number in range(start, end + 1))))
-        if end == page_count:
-            break
-        next_start = end - CHUNK_OVERLAP_PAGES + 1
-        start = next_start if next_start > start else end + 1
-    return chunks
-
-
-def _build_prompt(chunk: PageChunk) -> str:
+def _build_prompt(content: str) -> str:
     concepts = "\n".join(f"- {name}：{description}" for name, description in CONCEPTS)
-    return textwrap.dedent(f"""
-        下面是一份年报的连续页面。只判断这些页面中是否出现与下列概念相关的材料，返回命中的概念名；
-        不提取、不摘录、不概括页面内容。只要有一段相关内容就命中，宁多勿漏。
-
-        <concepts>
-        {concepts}
-        </concepts>
-
-        <examples>
-        <example>
-        <page>## 4、合并现金流量表 ... 经营活动产生的现金流量净额 ... 购建固定资产、无形资产和其他长期资产支付的现金 ...</page>
-        {{"concepts": ["利润转化为现金", "资本开支与所有者收益"]}}
-        </example>
-        <example>
-        <page>## 24、短期借款 ... 信用借款 ... 于 2025 年 12 月 31 日，本集团无已到期但尚未偿还的短期借款。</page>
-        {{"concepts": ["资本与隐藏项", "利润相对资本的回报"]}}
-        </example>
-        <example>
-        <page>## 九、公司利润分配及资本公积金转增股本情况 ... 现金分红总额 ... 利润分配预案 ...</page>
-        {{"concepts": ["普通股股东整体净现金流"]}}
-        </example>
-        <example>
-        <page>目录 释义 公司简介 ...</page>
-        {{"concepts": []}}
-        </example>
-        </examples>
-
-        <page_range>{chunk.start_page}-{chunk.end_page}</page_range>
-        <pages>
-        {chunk.content}
-        </pages>
-
-        返回这一块中命中的概念名列表；概念名必须是上面给定的名称之一，没有相关内容时返回空列表。
-    """).strip()
+    task = (
+        "<input> 是一份年报的连续页面。只判断这些页面中是否出现与下列概念相关的材料，返回命中的概念名；\n"
+        "不提取、不摘录、不概括页面内容。只要有一段相关内容就命中，宁多勿漏。\n"
+        "概念名必须是下面给定的名称之一，没有相关内容时返回空列表。\n\n"
+        f"<concepts>\n{concepts}\n</concepts>"
+    )
+    return build_prompt(
+        task=task,
+        content=content,
+        response_format=ChunkLabels,
+        examples=[
+            (
+                "<!-- page 80 -->\n## 4、合并现金流量表 ... 经营活动产生的现金流量净额 ... 购建固定资产、无形资产和其他长期资产支付的现金 ...",
+                ChunkLabels(concepts=["利润转化为现金", "资本开支与所有者收益"]),
+            ),
+            (
+                "<!-- page 151 -->\n## 24、短期借款 ... 信用借款 ... 于 2025 年 12 月 31 日，本集团无已到期但尚未偿还的短期借款。",
+                ChunkLabels(concepts=["资本与隐藏项", "利润相对资本的回报"]),
+            ),
+            (
+                "<!-- page 42 -->\n## 九、公司利润分配及资本公积金转增股本情况 ... 现金分红总额 ... 利润分配预案 ...",
+                ChunkLabels(concepts=["普通股股东整体净现金流"]),
+            ),
+            ("<!-- page 2 -->\n目录 释义 公司简介 ...", ChunkLabels(concepts=[])),
+        ],
+    )
 
 
 def locate_report(agent: Agent, report: Path) -> ReportMaterials:
     reader = open_document(report, agent)
-    chunks = _build_chunks(agent, reader)
     locations: list[MaterialLocation] = []
     failed_chunks: list[FailedChunk] = []
-    for chunk in chunks:
+    for chunk in reader.chunks:
         try:
-            labels = agent.chat_parsed(_build_prompt(chunk), ChunkLabels, max_tokens=MAX_LABEL_TOKENS)
+            content = reader.read_chunk(chunk)
+            labels = agent.chat_parsed(_build_prompt(content), ChunkLabels, max_tokens=MAX_LABEL_TOKENS)
         except Exception as error:
             failed_chunks.append(FailedChunk(chunk.start_page, chunk.end_page, f"{type(error).__name__}: {error}"))
             continue

@@ -10,8 +10,8 @@ from cagent.core.llm import Agent
 from cagent.wiki.acceptance import accept_business
 
 
-def _generate_business(agent: Agent, reader, sections, template: str, feedback: str) -> str:
-    business = generate_answer_from_long_document(agent, reader, sections, template, feedback=feedback or "无")
+def _generate_business(agent: Agent, reader, chunks, template: str, feedback: str) -> str:
+    business = generate_answer_from_long_document(agent, reader, chunks, template, feedback=feedback or "无")
 
     # 结构与内容分开处理：这里只重排已有事实，不让模型继续补充年报内容。
     structure_prompt = textwrap.dedent(f"""
@@ -52,7 +52,7 @@ def build_business_section(agent: Agent, stock_dir: Path) -> str:
     if not annual_reports:
         raise FileNotFoundError(f"{stock_dir} 没有年报文件，请先下载公告")
     reader = open_document(annual_reports[-1], agent)
-    sections = reader.select_sections(
+    chunks = reader.select_chunks(
         textwrap.dedent("""
         选择公司介绍、主要业务、行业情况、管理层讨论和风险因素，用于理解生意模式。
         排除财务报告。
@@ -94,7 +94,7 @@ def build_business_section(agent: Agent, stock_dir: Path) -> str:
     attempts = []
     business = ""
     for attempt in range(1, 4):
-        business = _generate_business(agent, reader, sections, template, feedback)
+        business = _generate_business(agent, reader, chunks, template, feedback)
         verdict = accept_business(agent, business)
         if verdict.passed:
             return f"# 生意模式\n\n{business}\n"

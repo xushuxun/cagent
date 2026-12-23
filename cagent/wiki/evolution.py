@@ -4,7 +4,7 @@ import argparse
 import textwrap
 from pathlib import Path
 
-from cagent.core.document import DocumentReader, DocumentSection, open_document
+from cagent.core.document import Chunk, DocumentReader, open_document
 from cagent.core.document_qa import generate_answer_from_long_document
 from cagent.core.llm import Agent
 from cagent.wiki.acceptance import accept_evolution_year
@@ -16,7 +16,7 @@ def extract_report_year(agent: Agent, reader: DocumentReader) -> int:
     return agent.chat_parsed(prompt, int)
 
 
-def extract_management_view(agent: Agent, reader: DocumentReader, sections: list[DocumentSection], feedback: str = "") -> str:
+def extract_management_view(agent: Agent, reader: DocumentReader, chunks: list[Chunk], feedback: str = "") -> str:
     """单独提取管理层对经营环境的判断。"""
     template = textwrap.dedent("""
         <annual-report>
@@ -50,10 +50,10 @@ def extract_management_view(agent: Agent, reader: DocumentReader, sections: list
         </bad-case>
         </examples>
     """).strip()
-    return generate_answer_from_long_document(agent, reader, sections, template, max_tokens=512, feedback=feedback or "无")
+    return generate_answer_from_long_document(agent, reader, chunks, template, max_tokens=512, feedback=feedback or "无")
 
 
-def extract_major_decisions(agent: Agent, reader: DocumentReader, sections: list[DocumentSection], feedback: str = "") -> str:
+def extract_major_decisions(agent: Agent, reader: DocumentReader, chunks: list[Chunk], feedback: str = "") -> str:
     """单独提取改变经营路径的重大决策。"""
     template = textwrap.dedent("""
         <annual-report>
@@ -94,7 +94,7 @@ def extract_major_decisions(agent: Agent, reader: DocumentReader, sections: list
         </bad-case>
         </examples>
     """).strip()
-    return generate_answer_from_long_document(agent, reader, sections, template, max_tokens=512, feedback=feedback or "无")
+    return generate_answer_from_long_document(agent, reader, chunks, template, max_tokens=512, feedback=feedback or "无")
 
 
 def compact_cell(agent: Agent, text: str, max_chars: int = 200) -> str:
@@ -140,7 +140,7 @@ def generate_evolution_section(agent: Agent, stock_dir: Path, latest: bool = Fal
         reader = open_document(report, agent)
         year = extract_report_year(agent, reader)
 
-        sections = reader.select_sections(
+        chunks = reader.select_chunks(
             textwrap.dedent("""
             选择行业情况、管理层讨论、主要业务、投资、重要事项、公司治理和股东变动相关章节，用于同时提取管理层环境判断和重大经营决策。
             排除财务报告中的报表附注。
@@ -150,8 +150,8 @@ def generate_evolution_section(agent: Agent, stock_dir: Path, latest: bool = Fal
         attempts = []
         last_table = ""
         for attempt in range(1, 4):
-            view = extract_management_view(agent, reader, sections, feedback)
-            decisions = extract_major_decisions(agent, reader, sections, feedback)
+            view = extract_management_view(agent, reader, chunks, feedback)
+            decisions = extract_major_decisions(agent, reader, chunks, feedback)
             row = f"| {year} | {render_cell(compact_cell(agent, view))} | {render_cell(compact_cell(agent, decisions))} |"
             last_table = "| 年份 | 管理层对行业大环境的判断 | 当年的重大经营决策 |\n|---|---|---|\n" + row
             verdict = accept_evolution_year(agent, last_table)

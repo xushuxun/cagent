@@ -2,21 +2,20 @@
 
 from typing import Any
 
-from cagent.core.document import DocumentReader, DocumentSection
+from cagent.core.document import Chunk, DocumentReader
 from cagent.core.llm import Agent
 
 
 def generate_answer_from_long_document(
     agent: Agent,
     reader: DocumentReader,
-    sections: list[DocumentSection],
+    chunks: list[Chunk],
     template: str,
     max_tokens: int = 2048,
     **values: Any,
 ) -> str:
     """用包含 {document} 的模板回答长文档任务；values 提供模板中的其他变量。"""
-    chunks = reader.read_sections(sections)
-    return generate_answer_from_text_chunks(agent, [chunk.content for chunk in chunks], template, max_tokens, **values)
+    return generate_answer_from_text_chunks(agent, [reader.read_chunk(chunk) for chunk in chunks], template, max_tokens, **values)
 
 
 def generate_answer_from_text_chunks(agent: Agent, chunks: list[str], template: str, max_tokens: int = 2048, **values: Any) -> str:
