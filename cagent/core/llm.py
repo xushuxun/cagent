@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Annotated, Any, Self, get_args, get_origin, get_type_hints
 
 import httpx2
-from pydantic import TypeAdapter, ValidationError
+from pydantic import TypeAdapter
 
 LOCAL_MODEL = "Qwen3.6-35B-A3B"
 LOCAL_API_BASE = "http://localhost:9931/v1"
@@ -62,26 +62,14 @@ class Agent:
         if descriptions:
             messages = [*messages, {"role": "user", "content": "字段说明：\n" + "\n".join(f"{name}: {text}" for name, text in descriptions.items())}]
 
-        for attempt in range(2):
-            result = self.chat(
-                messages=messages,
-                max_tokens=max_tokens if attempt == 0 else max(max_tokens * 8, 1024),
-                response_format={"type": "json_schema", "json_schema": {"name": response_format.__name__, "strict": True, "schema": schema}},
-            )
-            try:
-                content = json.loads(result["choices"][0]["message"]["content"] or "{}")
-                if wrapped:
-                    if not isinstance(content, dict):
-                        raise TypeError("wrapped response 必须是 JSON 对象")
-                    payload = content["value"]
-                else:
-                    payload = content
-                return adapter.validate_python(payload)
-            except (KeyError, IndexError, TypeError, ValueError, ValidationError):
-                if attempt == 1:
-                    raise
-                messages = [*messages, {"role": "user", "content": "上一次输出为空或不符合 schema，请严格按指定 JSON schema 重新输出。"}]
-        raise AssertionError("unreachable")
+        result = self.chat(
+            messages=messages,
+            max_tokens=max_tokens,
+            response_format={"type": "json_schema", "json_schema": {"name": response_format.__name__, "strict": True, "schema": schema}},
+        )
+        content = json.loads(result["choices"][0]["message"]["content"])
+        payload = content["value"] if wrapped else content
+        return adapter.validate_python(payload)
 
     def n_ctx(self) -> int:
         return LOCAL_N_CTX
