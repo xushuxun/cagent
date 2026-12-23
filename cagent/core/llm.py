@@ -65,6 +65,7 @@ class Agent:
         result = self.chat(
             messages=messages,
             max_tokens=max_tokens,
+            temperature=0,
             response_format={"type": "json_schema", "json_schema": {"name": response_format.__name__, "strict": True, "schema": schema}},
         )
         content = json.loads(result["choices"][0]["message"]["content"])

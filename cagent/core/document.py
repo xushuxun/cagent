@@ -6,7 +6,7 @@
 
 支持两类文件：PDF（读取同名 OCR .md 文本）和 SEC HTML（.htm）。
 PDF 的分页与章节目录由 pdf2md 负责；HTML 的页与章节由 sec2md 负责。
-切块以目录章节为语义边界：一个块只属于一个章节，绝不跨章拼块。
+空 prompt 直接对全文页切块；非空 prompt 以目录章节为语义边界选块，一个块不跨章。
 """
 
 import argparse
@@ -28,7 +28,7 @@ CHUNK_MAX_TOKENS = 32768
 
 @dataclass(frozen=True)
 class Chunk:
-    """文本块：起止页码与正文（一个块只属于一个目录章节）。"""
+    """文本块：起止页码与正文。"""
 
     start_page: int
     end_page: int
@@ -42,29 +42,30 @@ class DocumentReader:
         self.path: Path = path
         self.agent: Agent = agent
         self._pages: list | None = None
-        # 下面两个列表按下标一一对应：第 i 个标题对应第 i 组文本块
+        # 全文切块缓存（空 prompt 使用）
+        self._chunks: list[Chunk] | None = None
+        # 目录语义缓存：第 i 个标题对应第 i 组块（非空 prompt 使用）
         self._section_titles: list[str] | None = None
         self._section_chunks: list[list[Chunk]] | None = None
 
     def select_chunks(self, prompt: str = "") -> list[Chunk]:
-        """返回文本块。prompt 为空返回全部，非空按任务在目录中挑选对应章节的块。
+        """返回文本块（起止页码 + 正文）。
 
-        Workflow（以目录章节为语义单位）：
-          加载原文页 self._pages
-            → 生成章节目录标题列表 _section_titles 与平行的文本块组 _section_chunks
-            → 在每个目录章节内部独立切块（不跨章）
-            → prompt 为空：拍平所有块组返回
-            → prompt 非空：LLM 从目录标题清单挑 S 编号 → 取出对应下标的块组拼起来返回
+        Workflow：
+          prompt 为空：加载全部原始页 → 直接按 token 预算顺序打包返回（不查目录，块间不重叠，覆盖全文每一页）。
+          prompt 非空：加载原文页 → 按目录章节语义分块 → LLM 从目录挑 S 编号 → 返回对应章节块组。
         """
         if self._pages is None:
             self._pages = _load_pages(self.path)
         pages = self._pages
 
+        if not prompt.strip():
+            if self._chunks is None:
+                self._chunks = _pack_pages(pages, self.agent)
+            return list(self._chunks)
+
         if self._section_titles is None or self._section_chunks is None:
             self._section_titles, self._section_chunks = _build_section_groups(self.path, self.agent, pages)
-
-        if not prompt.strip():
-            return [c for group in self._section_chunks for c in group]
 
         catalog = "\n".join(f"S{i} | {t}" for i, t in enumerate(self._section_titles))
         prompt_text = build_prompt(
@@ -79,6 +80,23 @@ class DocumentReader:
             raise ValueError(f"选择了无效目录 id: {invalid}")
         groups = [self._section_chunks[by_id[cid]] for cid in selected]
         return [c for group in groups for c in group]
+
+
+def _pack_pages(pages: list, agent: Agent) -> list[Chunk]:
+    """把给定连续页列表按 token 预算顺序打包成块（单页超预算独立成块，页间正文不重复）。"""
+    tokens = [agent.count_tokens(p.content) for p in pages]
+    sub_groups: list[list] = []
+    cur_pages: list = []
+    cur_tokens = 0
+    for p, tok in zip(pages, tokens):
+        if cur_pages and cur_tokens + tok > CHUNK_MAX_TOKENS:
+            sub_groups.append(cur_pages)
+            cur_pages, cur_tokens = [], 0
+        cur_pages.append(p)
+        cur_tokens += tok
+    if cur_pages:
+        sub_groups.append(cur_pages)
+    return [Chunk(pg[0].number, pg[-1].number, "\n\n".join(x.content for x in pg)) for pg in sub_groups]
 
 
 def _load_pages(path: Path) -> list:
@@ -96,7 +114,7 @@ def _is_sec_html(path: Path) -> bool:
 
 
 def _build_section_groups(path: Path, agent: Agent, pages: list) -> tuple[list[str], list[list[Chunk]]]:
-    """按各章自带的页列表分组切块：每章独立成组，章内超 token 预算才顺序细分；相邻组共享页只保留首次出现。"""
+    """按各章自带的页列表分组切块：复用 _pack_pages 在每章内独立切；相邻组共享页只保留首次出现。"""
     titles, page_groups = _load_section_pages(path, agent, pages)
     if not page_groups and pages:
         titles, page_groups = ["全文"], [pages]
@@ -106,19 +124,7 @@ def _build_section_groups(path: Path, agent: Agent, pages: list) -> tuple[list[s
     for part_pages in page_groups:
         fresh_pages = [p for p in part_pages if p.number not in seen_pages]
         seen_pages.update(p.number for p in fresh_pages)
-        tokens = [agent.count_tokens(p.content) for p in fresh_pages]
-        sub_groups: list[list] = []
-        cur_pages: list = []
-        cur_tokens = 0
-        for p, tok in zip(fresh_pages, tokens):
-            if cur_pages and cur_tokens + tok > CHUNK_MAX_TOKENS:
-                sub_groups.append(cur_pages)
-                cur_pages, cur_tokens = [], 0
-            cur_pages.append(p)
-            cur_tokens += tok
-        if cur_pages:
-            sub_groups.append(cur_pages)
-        groups.append([Chunk(pg[0].number, pg[-1].number, "\n\n".join(x.content for x in pg)) for pg in sub_groups])
+        groups.append(_pack_pages(fresh_pages, agent))
     return titles, groups
 
 
@@ -161,8 +167,7 @@ def main() -> None:
         reader = open_document(args.path, agent)
         chunks = reader.select_chunks()
         first_range = (chunks[0].start_page, chunks[0].end_page) if chunks else None
-        covered = sum(e - s + 1 for s, e in [(c.start_page, c.end_page) for c in chunks])
-        print(f"chunks={len(chunks)} first_range={first_range} approx_covered_page_slots={covered}")
+        print(f"chunks={len(chunks)} first_range={first_range} last_page={chunks[-1].end_page if chunks else None}")
 
 
 if __name__ == "__main__":
