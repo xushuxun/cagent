@@ -19,10 +19,9 @@
 # 不必指定模型：主入口连上服务后自动用它当前加载的那个
 llama-server -a Qwen4-35B-A3B \
   -m ~/.cache/modelscope/models/unsloth--Qwen4-35B-A3B-GGUF/snapshots/master/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf \
-  --spec-type draft-mtp --spec-draft-n-max 2 \
   --spec-draft-n-ubatch 512 \
   -c 65536 -ngl 99 -cmoe \
-  --moe-cache-mib 4000 --moe-cache-cpu-share 0.95 \
+  --moe-cache-mib 5000 --moe-cache-cpu-share 0.95 \
   -fa on -ctk q8_0 -ctv q8_0 \
   -b 8192 -ub 8192 \
   -t 8 -np 1 --reasoning on \

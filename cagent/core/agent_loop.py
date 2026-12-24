@@ -1,43 +1,44 @@
-"""Skill / Hook / Tool 与两层 Loop 的轻量抽象。
+"""TaskSpec / Hook 与外层工作流修订 Loop 的轻量抽象。
 
-外层 run_workflow：生成 → 强制 check hooks → 带反馈修订的固定轮数循环（写作、提取类任务）。
-内层 run_agent_loop：模型按需自主调用 tools 的工具循环（需要在分析过程中自主补读材料时使用）。
+run_workflow：首轮读材料起草 → 强制 check hooks → 基于上一稿按反馈修订，固定 max_turns 轮上限。
 """
 
-import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Annotated, Any
+from typing import Annotated
 
 from cagent.core.llm import Agent
-from cagent.core.prompt import build_prompt
 
 __all__ = [
     "CheckResult",
     "Hooks",
-    "Skill",
-    "Tool",
+    "TaskSpec",
     "length_check",
-    "run_agent_loop",
     "run_workflow",
-    "skill_judge",
+    "spec_judge",
 ]
 
 
 @dataclass(frozen=True)
-class Skill:
-    """可复用的任务规范：写作/提取指令、验收标准与可选 fewshot 文本。"""
+class TaskSpec:
+    """任务规格：任务指令、判据与可选写作示例。"""
 
     name: str
-    instructions: str  # 任务要求；在写作 Skill 中作生成指令，在判官 Skill 中作判官任务说明
-    criteria: str = ""  # 判官验收标准（skill_judge 使用）；为空时复用 instructions
-    examples: str = ""  # fewshot 文本：写作 Skill 放范文/反例，判官 Skill 放 <draft> + JSON 判定示例
+    instructions: str  # 任务要求（写作或验收的指令说明）
+    criteria: str = ""  # 判官验收标准（spec_judge 使用）；为空时复用 instructions
+    examples: list[tuple[str, str]] = field(default_factory=list)  # 写作示例：(标签, 范文文本)
 
 
 @dataclass(frozen=True)
 class CheckResult:
-    passed: Annotated[bool, "成品是否通过验收"]
-    feedback: Annotated[str, "未通过时的具体问题和修改建议；通过时为空字符串"] = ""
+    passed: bool
+    feedback: str = ""
+
+
+@dataclass(frozen=True)
+class _LineJudgement:
+    passed: Annotated[bool, "所有行都符合标准为 true，存在违规行为为 false"]
+    bad_lines: Annotated[list[int], "违反标准的行号（从 1 开始的整数）列表；全部合格时为空列表"]
 
 
 # 检查钩子统一签名：(agent, 草稿) -> 检查结果（由 run_workflow 传入自己的 agent）；finish 只做纯文本收尾
@@ -53,40 +54,47 @@ class Hooks:
     finish: list[FinishFn] = field(default_factory=list)
 
 
-def length_check(min_chars: int, max_chars: int) -> CheckFn:
-    """纯 Python 字数检查（零模型开销），放在 LLM 验收判官前面。"""
+def length_check(min_chars: int, max_chars: int, target_min: int | None = None, target_max: int | None = None) -> CheckFn:
+    """纯 Python 字数检查：min/max 为硬门槛，纠偏时引导回到 target_min—target_max 目标区间。"""
+
+    t_min = target_min if target_min is not None else min_chars
+    t_max = target_max if target_max is not None else max_chars
+    t_mid = (t_min + t_max) // 2
 
     def check(_agent: Agent, text: str) -> CheckResult:
-        # 只计可见字符（不计空白与 Markdown 加粗/标题符号），与读者直观字数一致
         n = sum(1 for ch in text if not ch.isspace() and ch not in ("*", "#"))
         if min_chars <= n <= max_chars:
             return CheckResult(True)
-        target = (min_chars + max_chars) // 2
         if n > max_chars:
-            return CheckResult(False, f"当前正文约 {n} 字，超出 {max_chars} 字上限；请删减约 {n - target} 字，压到 {min_chars + 30}—{target} 字左右，直接删减少数形容词、次要细节和重复表述。")
-        return CheckResult(False, f"当前正文约 {n} 字，不足 {min_chars} 字下限；请补充约 {target - n} 字已有事实细节，写到 {target}—{max_chars - 30} 字左右。")
+            return CheckResult(False, f"当前正文约 {n} 字，超出 {max_chars} 字上限；请删减到约 {t_mid} 字（落在 {t_min}—{t_max} 字内），只精简次要修饰和重复表述。")
+        return CheckResult(False, f"当前正文约 {n} 字，不足 {min_chars} 字下限；请补充约 {t_mid - n} 字已有事实细节，写到 {t_min}—{t_max} 字内（不要超过 {t_max} 字）。")
 
     return check
 
 
-def skill_judge(skill: Skill, examples: list[tuple[str, CheckResult]] | None = None) -> CheckFn:
-    """把声明式判官 Skill 包装成验收钩子：内部用 build_prompt + 单次 chat_parsed，业务模块只声明数据。"""
+def spec_judge(spec: TaskSpec) -> CheckFn:
+    """把声明式判官 TaskSpec 包装成验收钩子。
 
-    examples = examples or []
+    判官只需输出 passed 与违规行号整数数组（避免模型写长句字符串时出现截断），feedback 由 Python 按行号取原句生成。
+    """
+    requirements = (spec.criteria or spec.instructions).strip()
 
     def check(agent: Agent, draft: str) -> CheckResult:
-        requirements = (skill.criteria or skill.instructions).strip()
-        task = f"{skill.instructions.strip()}\n\n<requirements>\n{requirements}\n</requirements>"
-        prompt = build_prompt(
-            task=task,
-            content=draft,
-            response_format=CheckResult,
-            examples=[(ex_input, ex_out) for ex_input, ex_out in examples],
+        lines = [ln.strip() for ln in draft.splitlines() if ln.strip()]
+        numbered = "\n".join(f"{i}. {ln}" for i, ln in enumerate(lines, start=1))
+        prompt = (
+            f"{spec.instructions.strip()}\n验收标准：\n{requirements}\n\n"
+            f"待检查文本（左侧数字为行号）：\n{numbered}\n\n请按行号指出不符合标准的行。"
         )
-        verdict = agent.chat_parsed(prompt, CheckResult, max_tokens=512)
-        if not verdict.passed and not verdict.feedback.strip():
-            raise ValueError(f"判官 {skill.name} 判定不通过但未给出 feedback")
-        return verdict
+        result = agent.chat_parsed(prompt, _LineJudgement, max_tokens=256)
+        if result.passed:
+            return CheckResult(True, "")
+
+        bad = sorted({n for n in result.bad_lines if 1 <= n <= len(lines)})
+        if not bad:
+            raise ValueError(f"判官 {spec.name} 判定不通过但未给出有效违规行号")
+        feedback = "\n".join(f"第{n}行「{lines[n - 1][:60]}」不符合验收标准，请删除该行或删去其中违规表述。" for n in bad)
+        return CheckResult(False, feedback)
 
     return check
 
@@ -127,21 +135,50 @@ def _draft_once(agent: Agent, template: str, materials: list[str], feedback: str
     return agent.chat_text(merge_prompt, max_tokens=max_tokens)
 
 
+def _revise_draft(
+    agent: Agent,
+    spec: TaskSpec,
+    materials: list[str],
+    draft: str,
+    feedback: str,
+    max_tokens: int,
+) -> str:
+    """逐块参考原文按反馈修订当前草稿：优先删除/精简点名内容，保留未点名句子的措辞，避免每轮换说法。"""
+    current = draft
+    task = (
+        "<task>按 <feedback> 修订 <draft>，遵守 <requirements>。修订以删减为主："
+        "优先删去 feedback 点名的条目或违规部分；未被点名的条目保持原文措辞不要改写换说法。"
+        "如需压缩篇幅只做精简合并；禁止改变动作时态（计划不能改成已完成），禁止新增原草稿之外的事实。"
+        "只输出修订后的完整正文，不加解释说明。</task>"
+    )
+    for chunk in materials:
+        prompt = (
+            f"{task}\n\n<requirements>\n{spec.instructions.strip()}\n</requirements>\n\n"
+            f"<draft>\n{current}\n</draft>\n\n<feedback>\n{feedback}\n</feedback>\n\n"
+            f"<document>\n{chunk}\n</document>"
+        )
+        updated = agent.chat_text(prompt, max_tokens=max_tokens)
+        if updated.strip():
+            current = updated
+    return current
+
+
 def run_workflow(
     agent: Agent,
-    skill: Skill,
+    spec: TaskSpec,
     materials: list[str],
     hooks: Hooks,
     max_turns: int = 3,
     max_tokens: int = 2048,
 ) -> str:
-    """外层修订 Loop：每轮生成草稿后按序跑 check hooks，全过则跑 finish hooks 返回；失败带反馈修订至 max_turns 上限。"""
+    """外层修订 Loop：首轮读材料起草，后续基于上一稿删减修订；全过 check 后跑 finish hooks 返回。"""
     if not materials:
-        raise ValueError(f"任务 {skill.name} 的输入材料为空")
+        raise ValueError(f"任务 {spec.name} 的输入材料为空")
 
-    parts = [f"<task>\n{skill.instructions.strip()}\n</task>"]
-    if skill.examples.strip():
-        parts.append(f"<examples>\n{skill.examples.strip()}\n</examples>")
+    parts = [f"<task>\n{spec.instructions.strip()}\n</task>"]
+    if spec.examples:
+        examples_text = "\n\n".join(f"{label}：\n{body}" for label, body in spec.examples)
+        parts.append(f"<examples>\n{examples_text}\n</examples>")
     template = "\n\n".join(parts) + "\n\n<document>\n{document}\n</document>\n\n<feedback>\n{feedback}\n</feedback>"
 
     attempts: list[str] = []
@@ -151,14 +188,7 @@ def run_workflow(
         if turn == 1:
             draft = _draft_once(agent, template, materials, "", max_tokens)
         else:
-            # 后续轮基于上一稿定向修订，不推倒重写也不重读材料，避免字数/结构振荡
-            revise_prompt = (
-                "<task>按 <feedback> 修改 <draft> 草稿：只修正被指出的问题，其余合格句子和事实保持不变，"
-                "不新增原草稿之外的信息；按精确字数提示调整篇幅。</task>\n\n"
-                f"<requirements>\n{skill.instructions.strip()}\n</requirements>\n\n"
-                f"<draft>\n{draft}\n</draft>\n\n<feedback>\n{fail_msg}\n</feedback>"
-            )
-            draft = agent.chat_text(revise_prompt, max_tokens=max_tokens)
+            draft = _revise_draft(agent, spec, materials, draft, fail_msg, max_tokens)
 
         if not draft.strip():
             fail_msg = "草稿内容为空"
@@ -170,7 +200,7 @@ def run_workflow(
             result = check(agent, draft)
             if not result.passed:
                 fail_msg = result.feedback or "未通过检查"
-                break  # 前面的硬检查未过，不再浪费后续 LLM 验收调用
+                break
 
         if not fail_msg:
             for finish in hooks.finish:
@@ -180,69 +210,7 @@ def run_workflow(
         attempts.append(f"第{turn}轮：{fail_msg}")
 
     raise ValueError(
-        f"任务 {skill.name} 在 {max_turns} 轮内未通过检查：\n"
+        f"任务 {spec.name} 在 {max_turns} 轮内未通过检查：\n"
         + "\n".join(attempts)
         + f"\n最后草稿：\n{draft}\n日志：{agent.log_path}"
     )
-
-
-@dataclass(frozen=True)
-class Tool:
-    """模型可自主调用的原子工具：名称、说明、JSON Schema 参数与执行函数。"""
-
-    name: str
-    description: str
-    parameters: dict[str, Any]
-    handler: Callable[..., Any]
-
-    def to_schema(self) -> dict[str, Any]:
-        return {
-            "type": "function",
-            "function": {
-                "name": self.name,
-                "description": self.description,
-                "parameters": self.parameters,
-            },
-        }
-
-
-def run_agent_loop(
-    agent: Agent,
-    prompt: str,
-    tools: list[Tool],
-    max_steps: int = 8,
-    max_tokens: int = 4096,
-) -> str:
-    """内层工具调用 Loop：模型发起 tool_calls 时由程序执行并回传结果；模型直接给出文本回复时结束。
-
-    安全约束：必须有 max_steps 硬上限；模型调用未声明的工具或参数非 JSON 时直接抛错暴露。
-    """
-    if not tools:
-        raise ValueError("run_agent_loop 至少需要一个 Tool")
-
-    tool_map = {t.name: t for t in tools}
-    schemas = [t.to_schema() for t in tools]
-    messages: list[dict[str, Any]] = [{"role": "user", "content": prompt}]
-
-    for _ in range(max_steps):
-        response = agent.chat(messages=messages, tools=schemas, max_tokens=max_tokens)
-        message = response["choices"][0]["message"]
-        tool_calls = message.get("tool_calls") or []
-
-        if not tool_calls:
-            text = str(message.get("content") or "").strip()
-            if text:
-                return text
-            messages.append({"role": "user", "content": "请基于已获取的材料给出结论，或继续调用工具补读。"})
-            continue
-
-        messages.append({"role": "assistant", "content": message.get("content") or "", "tool_calls": tool_calls})
-        for call in tool_calls:
-            name = call["function"]["name"]
-            if name not in tool_map:
-                raise ValueError(f"模型调用了未声明的工具: {name}")
-            arguments = json.loads(call["function"].get("arguments") or "{}")
-            output = tool_map[name].handler(**arguments)
-            messages.append({"role": "tool", "tool_call_id": call["id"], "content": str(output)})
-
-    raise ValueError(f"内层工具循环超过最大步数 {max_steps} 仍未结束")

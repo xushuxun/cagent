@@ -1,106 +1,74 @@
-"""生意模式：白描经营过程，不写财务数字和页码。"""
+"""生意模式：白描经营过程，不写财务数字和页码。
+
+python -m cagent.wiki.business --stock 002584
+"""
 
 import argparse
-import textwrap
 from pathlib import Path
 
+from cagent.core.agent_loop import Hooks, TaskSpec, length_check, run_workflow, spec_judge
 from cagent.core.document import open_document
-from cagent.core.document_qa import generate_answer_from_long_document
 from cagent.core.llm import Agent
-from cagent.wiki.acceptance import accept_business
 
+SELECT_PROMPT = (
+    "选择描述公司以下经营事实的章节（含正文章节和相关附注，宁多勿漏）："
+    "主要产品或服务、客户类型、生产采购与交付方式、收费定价与结算方式（含收入确认与信用政策）、"
+    "主要成本构成、以及存货应收固定资产等经营资产占用。"
+)
 
-def _generate_business(agent: Agent, reader, chunks, template: str, feedback: str) -> str:
-    business = generate_answer_from_long_document(agent, reader, chunks, template, feedback=feedback or "无")
+BUSINESS_SPEC = TaskSpec(
+    name="生意模式",
+    instructions=(
+        "根据年报材料，按一笔生意发生的顺序白描这家公司的生意：卖什么、卖给谁、如何生产和交付、"
+        "如何收费、成本花在哪、经营需要占用什么资本。\n"
+        "开头用一两句话概览公司主要靠什么、向谁提供什么，随后按经营过程分成 2—4 个短小节，"
+        "小节标题自拟并加粗（优先围绕产品客户、生产交付、收费成本、资本占用命名），只输出正文不写总标题。\n"
+        "篇幅以把生意过程讲清楚为准（一般 300—600 字，业务简单可更短，不必凑字数），只写经营事实，未披露的方面略去，重点讲主营业务。\n"
+        "正文不写具体数值（金额、百分比、吨数等数字），去掉管理层宣传话术；\n"
+        "经营资本占用只写存货、应收款、固定资产等经营资产，不写借款、融资、分红或现金流；\n"
+        "收费规则按谁购买什么而付钱来讲，收入确认和结算规则未明确披露就不写。"
+    ),
+    examples=[
+        (
+            "坏的写法",
+            ("某公司是行业领先的新能源企业，汽车收入占八成，产品销往一百个国家，研发人员超过十万名。\n"
+             "公司通过融资扩大产能，形成强大的核心竞争力。整体属于重资产、高投入的优质制造企业。"),
+        ),
+        (
+            "好的写法",
+            ("某公司向个人消费者销售汽车。公司自产电池等核心部件，采购其他零部件，\n"
+             "在自有工厂完成整车制造，再通过经销网络交付。客户为整车销售付款，\n"
+             "经营成本主要是原材料、制造、人工和研发。这项生意需要占用存货、应收款和生产设备等经营资产。"),
+        ),
+    ],
+)
 
-    # 结构与内容分开处理：这里只重排已有事实，不让模型继续补充年报内容。
-    structure_prompt = textwrap.dedent(f"""
-        以下是生意模式内容草稿：
-        <draft>
-        {business}
-        </draft>
-
-        只做结构改写。开头用一两句话概括公司主要靠什么、向谁提供什么。
-        随后按实际经营过程分成 2—4 个短小节，标题根据本节内容自拟，每节聚焦一个核心问题。
-        小节标题加粗，使用简短书面语，优先围绕产品客户、生产交付、收费成本、资本占用等经营环节命名，可按业务特点调整；不用问句或宣传语。
-        内容关联紧密的可以合并，未披露或不重要的环节不写，不按年报目录或业务板块命名。
-        不改变事实，不增加数字、评价或宣传，不重复内容。全文 400—600 字，只输出正文，不写总标题。
-    """).strip()
-    business = agent.chat_text(structure_prompt)
-    if not business:
-        raise ValueError("生意模式结构改写结果为空")
-
-    while len(business) > 800:
-        prompt = textwrap.dedent(f"""
-            以下生意模式正文有 {len(business)} 字，超过限制：
-            <draft>
-            {business}
-            </draft>
-
-            压缩为 400—600 字，保留一两句概览和 2—4 个标题自拟的短小节。
-            删除次要业务展开、评价和宣传，不加入新事实，不写其他标题。
-        """).strip()
-        business = agent.chat_text(prompt)
-        if not business:
-            raise ValueError("生意模式压缩结果为空")
-    return business
+JUDGE_SPEC = TaskSpec(
+    name="生意模式验收",
+    instructions="请检查待检查文本中编号后的各行。只挑出存在下列客观硬违规的行，正常陈述业务事实的行一律视为合格，不要按内容取舍偏好判不合格。",
+    criteria=(
+        "只有以下三种情况算硬违规：1) 该行出现具体金额、百分比、吨数或中文数字具体数量（如五万个），但“按品种和数量付款”中数量二字不是数值不算违规；"
+        "2) 经营资本占用段落里写入借款、融资、分红或现金流（概览和其他段提到融资经营事实不算）；3) 整行都是宣传口号或自我评价，没有任何经营事实。"
+        "注意：小节标题行（如加粗标题）不算违规；字数由程序检查，绝不按字数判不合格。"
+    ),
+)
 
 
 def build_business_section(agent: Agent, stock_dir: Path) -> str:
-    """读取最新年报并生成生意过程白描。"""
-    annual_reports = sorted(path for path in stock_dir.iterdir() if path.is_file() and path.suffix.lower() in {".pdf", ".htm", ".html"})
-    if not annual_reports:
+    reports = sorted(p for p in stock_dir.iterdir() if p.is_file() and p.suffix.lower() in {".pdf", ".htm", ".html"})
+    if not reports:
         raise FileNotFoundError(f"{stock_dir} 没有年报文件，请先下载公告")
-    reader = open_document(annual_reports[-1], agent)
-    chunks = reader.select_chunks(
-        textwrap.dedent("""
-        选择公司介绍、主要业务、行业情况、管理层讨论和风险因素，用于理解生意模式。
-        排除财务报告。
-    """).strip()
+    reader = open_document(reports[-1], agent)
+    materials = [c.content for c in reader.select_chunks(SELECT_PROMPT)]
+
+    hooks = Hooks(
+        check=[
+            length_check(150, 900, target_min=350, target_max=550),  # 下限只防异常过短，上限防失控长篇
+            spec_judge(JUDGE_SPEC),
+        ],
+        finish=[lambda text: f"# 生意模式\n\n{text}\n"],
     )
-    template = textwrap.dedent("""
-        <annual-report>
-        {document}
-        </annual-report>
-
-        <task>
-        按一笔生意的发生顺序讲清：卖什么、卖给谁、如何生产和交付、如何收费、成本花在哪、经营需要占用什么资本。
-        如何收费指谁因购买什么而付钱、按什么方式收费；收入确认和结算规则未明确披露就不写。
-        资本占用只指存货、应收、固定资产等经营资产，不写融资和分红。
-        </task>
-
-        <requirements>
-        全文 400—600 字，只输出内容草稿，不写标题或小节，结构由后续步骤处理。
-        多业务公司优先讲主要业务，其他业务简要带过；年报未披露的方面略去。
-        不按业务板块罗列，不罗列品牌、技术项目、合作事项和经营里程碑。
-        去掉管理层宣传话术，不写任何金额、比例或数量，不标页码。
-        </requirements>
-
-        <reader-feedback>
-        {feedback}
-        </reader-feedback>
-
-        <examples>
-        坏的写法：某公司是行业领先的新能源企业，汽车收入占八成，产品销往一百个国家，研发人员超过十万名。
-        公司通过融资扩大产能，形成强大的核心竞争力。整体属于重资产、高投入的优质制造企业。
-
-        好的写法：某公司向个人消费者销售汽车。公司自产电池等核心部件，采购其他零部件，
-        在自有工厂完成整车制造，再通过经销网络交付。客户为整车销售付款，
-        经营成本主要是原材料、制造、人工和研发。这项生意需要占用存货、应收款和生产设备等经营资产。
-        </examples>
-    """).strip()
-
-    feedback = ""
-    attempts = []
-    business = ""
-    for attempt in range(1, 4):
-        business = _generate_business(agent, reader, chunks, template, feedback)
-        verdict = accept_business(agent, business)
-        if verdict.passed:
-            return f"# 生意模式\n\n{business}\n"
-        attempts.append(f"第{attempt}轮：{'；'.join(verdict.feedback)}")
-        feedback = "上次成品未通过读者验收，重新阅读年报后只修正以下问题：\n" + "\n".join(f"- {item}" for item in verdict.feedback)
-    raise ValueError("生意模式验收未通过：\n" + "\n".join(attempts) + f"\n最后被拒内容：\n{business}\n日志：{agent.log_path}")
+    return run_workflow(agent, BUSINESS_SPEC, materials, hooks, max_turns=3, max_tokens=2048)
 
 
 def main() -> None:

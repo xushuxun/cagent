@@ -54,19 +54,29 @@ class Agent:
             if defs is not None:
                 schema["$defs"] = defs
 
-        messages = [{"role": "user", "content": prompt}]
-
+        # 不用服务端 JSON grammar（该模型在 grammar 下生成中文引号多字节 token 会被拒而提前闭合字符串）；
+        # 自由生成 + 指令避免内部英文引号，Python 端用 json.loads 与 TypeAdapter 严格校验，失败直接抛错。
+        if schema.get("type") == "object" and "properties" in schema:
+            schema["required"] = list(schema["properties"].keys())
         descriptions = _field_descriptions(response_format)
         for name, description in descriptions.items():
-            schema["properties"][name]["description"] = description
+            if name in schema.get("properties", {}):
+                schema["properties"][name]["description"] = description
+
+        suffix = (
+            "\n\n只输出一个符合以下 JSON Schema 的 JSON 对象（不要 markdown 代码块，不要解释文字）；"
+            "字符串值内部如需引用文字，一律使用「」符号，不要在字符串内使用英文双引号：\n"
+            f"{json.dumps(schema, ensure_ascii=False)}"
+        )
         if descriptions:
-            messages = [*messages, {"role": "user", "content": "字段说明：\n" + "\n".join(f"{name}: {text}" for name, text in descriptions.items())}]
+            suffix += "\n字段说明：" + "；".join(f"{name}：{text}" for name, text in descriptions.items())
+        messages = [{"role": "user", "content": prompt + suffix}]
 
         result = self.chat(
             messages=messages,
             max_tokens=max_tokens,
             temperature=0,
-            response_format={"type": "json_schema", "json_schema": {"name": response_format.__name__, "strict": True, "schema": schema}},
+            response_format={"type": "json_object"},
         )
         content = json.loads(result["choices"][0]["message"]["content"])
         payload = content["value"] if wrapped else content
